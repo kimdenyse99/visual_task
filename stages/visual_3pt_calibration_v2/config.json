@@ -1,6 +1,6 @@
 {
   "default": {
-    "inter_trial_duration_ms": 1500,
+    "inter_trial_duration_ms": 500,
     "border_width": 40,
     "pixels_per_cm": 46,
     "background_color": [127, 127, 127],
@@ -22,7 +22,7 @@
     "min_touch_duration_ms": 200,
 
     "reward_duration_ms": 500,
-    "post_reward_stimulus_duration_ms": 1500,
+    "post_reward_stimulus_duration_ms": 500,
 
     "level_up_threshold": 0.8,
     "level_up_trial_count_threshold": 200,
