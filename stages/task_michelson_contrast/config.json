@@ -28,11 +28,11 @@
     "position_distance_y_cm": 3,
 
     "response_window_min_ms": 0,
-    "response_window_max_ms": 500,
-    "stimulus_duration_ms": 500,
+    "response_window_max_ms": 2000,
+    "stimulus_duration_ms": 2000,
 
-    "target_size_cm": 1.5,
-    "spatial_frequency_cpcm": 4,
+    "target_size_cm": 2,
+    "spatial_frequency_cpcm": 2,
     "gabor_orientation_min_deg": 0,
     "gabor_orientation_max_deg": 180,
     "gabor_phase_deg": 0,
