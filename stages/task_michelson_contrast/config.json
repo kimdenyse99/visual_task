@@ -18,8 +18,8 @@
     "fixation_point_inner_radius_ratio": 0.4,
     "keep_fixation_point_after_fixation": true,
     "fixation_timeout_ms": 5000,
-    "fixation_delay_min_ms": 100,
-    "fixation_delay_max_ms": 200,
+    "fixation_delay_min_ms": 0,
+    "fixation_delay_max_ms": 0,
 
     "fixation_tolerance_cm": 1.8,
     "stimulus_tolerance_cm": 1.8,
