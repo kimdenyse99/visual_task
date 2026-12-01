@@ -21,8 +21,8 @@
     "fixation_delay_min_ms": 100,
     "fixation_delay_max_ms": 200,
 
-    "fixation_tolerance_cm": 1,
-    "stimulus_tolerance_cm": 1,
+    "fixation_tolerance_cm": 1.8,
+    "stimulus_tolerance_cm": 1.8,
 
     "position_distance_x_cm": 1.5,
     "position_distance_y_cm": 3,
