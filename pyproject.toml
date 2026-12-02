@@ -14,9 +14,9 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-mxbiflow = { git = "https://github.com/PJendritza/mxbiflow.git", branch = "main" }
-py-mx-eye = { git = "https://github.com/PJendritza/mx_eye.git", branch = "main", subdirectory = "packages/py-mx-eye" }
-mx-eye-protocol = { git = "https://github.com/PJendritza/mx_eye.git", branch = "main", subdirectory = "packages/protocol" }
+mxbiflow = { git = "https://github.com/PJendritza/mxbiflow.git", rev = "6671b955f90ff06d4940482c8e328e1e953a1a92" }
+py-mx-eye = { git = "https://github.com/PJendritza/mx_eye.git", rev = "536dc60aac18d369dac4b7e9e97227c5a1e69f72", subdirectory = "packages/py-mx-eye" }
+mx-eye-protocol = { git = "https://github.com/PJendritza/mx_eye.git", rev = "536dc60aac18d369dac4b7e9e97227c5a1e69f72", subdirectory = "packages/protocol" }
 
 [tool.pyright]
 include = ["analysis", "main.py", "models.py", "stages", "tests"]

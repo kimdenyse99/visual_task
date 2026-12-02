@@ -576,7 +576,7 @@ wheels = [
 [[package]]
 name = "mx-eye-protocol"
 version = "0.1.0"
-source = { git = "https://github.com/PJendritza/mx_eye.git?subdirectory=packages%2Fprotocol&rev=6c6abfda74d9cca16c4a9b411ff08042d40e1f48#6c6abfda74d9cca16c4a9b411ff08042d40e1f48" }
+source = { git = "https://github.com/PJendritza/mx_eye.git?subdirectory=packages%2Fprotocol&rev=536dc60aac18d369dac4b7e9e97227c5a1e69f72#536dc60aac18d369dac4b7e9e97227c5a1e69f72" }
 dependencies = [
     { name = "pydantic" },
 ]
@@ -584,7 +584,7 @@ dependencies = [
 [[package]]
 name = "mxbiflow"
 version = "0.3.26"
-source = { git = "https://github.com/PJendritza/mxbiflow.git?branch=main#d46f6ae7761868e40c9122ba8a341e60c32b10bf" }
+source = { git = "https://github.com/PJendritza/mxbiflow.git?rev=6671b955f90ff06d4940482c8e328e1e953a1a92#6671b955f90ff06d4940482c8e328e1e953a1a92" }
 dependencies = [
     { name = "gpiozero" },
     { name = "inflection" },
@@ -767,7 +767,7 @@ wheels = [
 [[package]]
 name = "py-mx-eye"
 version = "0.1.0"
-source = { git = "https://github.com/PJendritza/mx_eye.git?subdirectory=packages%2Fpy-mx-eye&rev=6c6abfda74d9cca16c4a9b411ff08042d40e1f48#6c6abfda74d9cca16c4a9b411ff08042d40e1f48" }
+source = { git = "https://github.com/PJendritza/mx_eye.git?subdirectory=packages%2Fpy-mx-eye&rev=536dc60aac18d369dac4b7e9e97227c5a1e69f72#536dc60aac18d369dac4b7e9e97227c5a1e69f72" }
 dependencies = [
     { name = "mx-eye-protocol" },
     { name = "pydantic" },
@@ -1288,7 +1288,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "mxbiflow", extras = ["log"], git = "https://github.com/PJendritza/mxbiflow.git?branch=main" },
+    { name = "mxbiflow", extras = ["log"], git = "https://github.com/PJendritza/mxbiflow.git?rev=6671b955f90ff06d4940482c8e328e1e953a1a92" },
     { name = "numpy", specifier = ">=2.5.2" },
     { name = "pillow", specifier = ">=11.0.0" },
     { name = "pymotego", specifier = ">=0.1.6" },

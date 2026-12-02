@@ -38,6 +38,7 @@ __all__ = [
 
 PATH = path(__file__)
 LEVEL_TABLE = load_level_table(PATH)
+TRAINING_CONTRASTS = (50.0, 100.0)
 
 type RGBColor = tuple[int, int, int]
 type StimulusSide = Literal["left", "right"]
@@ -86,7 +87,7 @@ class Result(BaseModel):
     fixation_latency_ms: float | None = Field(default=None, ge=0)
     # Randomized gap between fixation and the Gabor appearing.
     fixation_delay_ms: int | None = Field(default=None, ge=0)
-    # Gabor onset -> gaze dwell on a side completed.
+    # Gabor onset -> first valid entry into a response window.
     response_latency_ms: float | None = Field(default=None, ge=0)
 
     # GIF flashed with the reward, if one was given.
@@ -153,21 +154,11 @@ class StoredConfig(BaseModel):
     # Gaze must settle on the fixation point within this time, or the
     # trial is a TIMEOUT.
     fixation_timeout_ms: PositiveInt = 5000
-    # Random gap between fixation and the Gabor, drawn uniformly per trial.
-    # Gaze must stay on the fixation point throughout it.
-    fixation_delay_min_ms: NonNegativeInt = 100
-    fixation_delay_max_ms: NonNegativeInt = 200
-    # Whether the fixation point stays on screen once gaze is accepted on
-    # it (through the delay and while the Gabor is shown).
+    # Whether the fixation point stays on screen with the Gabor.
     keep_fixation_point_after_fixation: bool = True
 
-    # Reward time window, from Gabor onset to the moment the gaze dwell on
-    # it completes. Earlier (anticipation) or later is not correct.
-    response_window_min_ms: NonNegativeInt = 0
-    response_window_max_ms: PositiveInt = 500
-    # How long the Gabor stays up when gaze reaches neither side; then the
-    # trial ends (TIMEOUT, or rewarded for 0% contrast).
-    stimulus_duration_ms: PositiveInt = 1000
+    # Time to enter a side window, measured from the first Gabor display flip.
+    response_timeout_ms: PositiveInt = 2000
 
     # Tolerance areas, measured outward from each shape's edge: the
     # fixation point's circle, and the Gabor (a circle of diameter
@@ -202,12 +193,9 @@ class StoredConfig(BaseModel):
     position_distance_x_cm: float = Field(default=1.5, ge=0)
     position_distance_y_cm: float = Field(default=3.0, ge=0)
 
-    # Gaze must stay inside a tolerance area this long to count.
-    min_touch_duration_ms: NonNegativeInt = 100
-    # Dwell grace: when enabled, gaze may leave a tolerance area for up to
-    # dwell_grace_ms without resetting the dwell, or (during the delay)
-    # without breaking fixation. When disabled, leaving resets / breaks it
-    # at once.
+    # Only the initial fixation needs a dwell.
+    fixation_dwell_ms: PositiveInt = 100
+    # Optional grace for a brief exit from the initial fixation window.
     dwell_grace_enabled: bool = False
     dwell_grace_ms: PositiveInt = 150
     # Blinks (the eye tracker losing the gaze) have fixed rules per phase,
@@ -238,24 +226,8 @@ class StoredConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_cross_fields(self) -> Self:
-        pairs = (
-            ("fixation_delay", self.fixation_delay_min_ms, self.fixation_delay_max_ms),
-            (
-                "response_window",
-                self.response_window_min_ms,
-                self.response_window_max_ms,
-            ),
-            (
-                "gabor_orientation",
-                self.gabor_orientation_min_deg,
-                self.gabor_orientation_max_deg,
-            ),
-        )
-        for name, low, high in pairs:
-            if high < low:
-                raise ValueError(f"{name}_max must be greater than or equal to the min")
-        if self.response_window_max_ms > self.stimulus_duration_ms:
-            raise ValueError("response_window_max_ms is longer than stimulus_duration_ms")
+        if self.gabor_orientation_max_deg < self.gabor_orientation_min_deg:
+            raise ValueError("gabor_orientation_max_deg must be greater than or equal to the min")
         # Above half a cycle per pixel the grating can't be drawn (aliasing).
         if self.spatial_frequency_cpcm > self.pixels_per_cm / 2:
             raise ValueError(

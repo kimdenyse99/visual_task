@@ -1,38 +1,9 @@
-"""Michelson contrast task: detect a Gabor patch left or right of fixation.
+"""Train gaze responses to a 50% or 100% contrast Gabor.
 
-Trial flow (one scene instance per trial, like every other stage here):
-
-1. fixation  - the fixation point appears at the center position. Gaze must
-               stay within fixation_tolerance_cm of it for
-               min_touch_duration_ms. Leaving the area resets that (after
-               dwell_grace_ms, if dwell_grace_enabled). Not done within
-               fixation_timeout_ms: TIMEOUT.
-2. delay     - a random fixation_delay_min_ms..max_ms gap. Gaze must stay
-               on the fixation point; leaving it is a TIMEOUT. The point
-               stays or goes per keep_fixation_point_after_fixation.
-3. stimulus  - a Gabor appears on the left or right, at a contrast drawn
-               from the level's weighted list and a random orientation.
-               * contrast > 0: a gaze dwell on it (within
-                 stimulus_tolerance_cm) that completes inside the reward
-                 time window is CORRECT. Before or after the window is a
-                 TIMEOUT (early / late); on the other side is INCORRECT;
-                 neither side within stimulus_duration_ms is a TIMEOUT.
-               * contrast 0: nothing visible. Gaze kept off both sides for
-                 stimulus_duration_ms is CORRECT; a dwell on either side
-                 is INCORRECT. These trials are counted separately and
-                 left out of the level-up correct rate.
-4. reward    - CORRECT only: a marmoset GIF replaces the Gabor (or appears
-               at the fixation point on 0% trials) for reward_duration_ms
-               while the reward is dispensed.
-5. blank     - inter_trial_duration_ms of empty screen, then the next trial.
-
-Blinks (the eye tracker losing the gaze) are fine in the fixation phase -
-a blink only restarts the 100 ms dwell, and the trial fails only if no full
-dwell happens within fixation_timeout_ms (no_fixation). They are fine in
-the delay as long as the eye is back before the Gabor is due; otherwise a
-TIMEOUT (broke_fixation). A blink while the Gabor is shown is a TIMEOUT
-(blinked). A lost signal never cancels a trial by itself. See
-_on_gaze_signal_lost.
+An initial fixation dwell is followed by a left or right Gabor. The first
+new entry into either side window after presentation decides the trial.
+Missing gaze resets only the initial fixation dwell; after presentation
+the Gabor stays visible and the response clock keeps running.
 """
 
 import math
@@ -40,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from random import choice, choices, uniform
 from shutil import copy2
-from time import monotonic, time
+from time import monotonic, time, time_ns
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
 
 import pygame
@@ -53,6 +24,7 @@ from mxbiflow.assets import (
     create_background,
 )
 from mxbiflow.core import ConfigStore
+from mxbiflow.core.context import GazeEventKind
 from mxbiflow.infra import DataLogger
 from mxbiflow.scene import Scene
 from pygame import (
@@ -69,6 +41,7 @@ from pygame import (
 from pygame.draw import circle as draw_circle
 from pygame.draw import line as draw_line
 from pygame.sprite import Group, Sprite
+from pydantic import JsonValue
 from rich.pretty import pprint
 
 from animated_gif_sprite import AnimatedGifSprite
@@ -83,6 +56,7 @@ from trial_events import write_target_shown_event
 from .models import (
     LEVEL_TABLE,
     PATH,
+    TRAINING_CONTRASTS,
     Config,
     Response,
     Result,
@@ -95,10 +69,12 @@ from .models import (
 
 if TYPE_CHECKING:
     from mxbiflow.core import MXBIFlow
+    from mxbiflow.driver.eyetracker.eyetracker import EyeSample
     from mxbiflow.models import Animal
     from pygame.surface import Surface as SurfaceType
 
-type Phase = Literal["blank", "fixation", "delay", "stimulus", "reward"]
+type Phase = Literal["blank", "fixation", "stimulus", "reward"]
+type Window = Literal["fixation", "left", "right"]
 
 
 class _CancellableTask(Protocol):
@@ -154,10 +130,11 @@ class TaskMichelsonContrast(Scene):
         self._phase_task: _CancellableTask | None = None
         self._fixation_shown_at_ms = 0.0
         self._stimulus_onset_ms = 0.0
-        # True while the eye tracker has no gaze sample (blink, pupil lost).
-        self._gaze_lost = False
-        # When gaze left the fixation area during the delay (dwell grace).
-        self._outside_fixation_since_ms: float | None = None
+        self._stimulus_onset_ns: int | None = None
+        self._gaze_sample: EyeSample | None = None
+        self._gaze_lost: bool | None = None
+        self._inside_fixation = False
+        self._inside_side_windows: dict[int, set[StimulusSide]] = {}
 
         self._animal = self._mxbiflow.session.require_current_animal()
         self._config = self._init_config(self._animal, self._mxbiflow)
@@ -173,14 +150,12 @@ class TaskMichelsonContrast(Scene):
         self._trace_points: list[tuple[int, int, float]] = []
 
         def _get_gaze_sample() -> GazeSample | None:
-            return self._mxbiflow.eye_sample
+            return self._gaze_sample
 
         self._gaze_driver = GazeDwellDriver(
             _get_gaze_sample,
             self,
-            # Blinks are handled per phase by this scene
-            # (_on_gaze_signal_lost), so the driver never gives up on a
-            # lost signal by itself.
+            # The scene handles missing gaze without abandoning the trial.
             lost_grace_ms=math.inf,
             already_down=GAZE_TOUCH_ID in self._trackers,
         )
@@ -344,9 +319,13 @@ class TaskMichelsonContrast(Scene):
 
     @staticmethod
     def _pick_contrast_percent(config: Config) -> float:
-        options = config.level_config.contrasts
-        picked = choices(options, weights=[option.weight for option in options])[0]
-        return picked.contrast_percent
+        weights = {
+            option.contrast_percent: option.weight for option in config.level_config.contrasts
+        }
+        return choices(
+            TRAINING_CONTRASTS,
+            weights=[weights.get(contrast, 1.0) for contrast in TRAINING_CONTRASTS],
+        )[0]
 
     def _init_visual_stimulus(self, config: Config) -> None:
         stored = config.stored
@@ -383,17 +362,10 @@ class TaskMichelsonContrast(Scene):
             phase_deg=stored.gabor_phase_deg,
         )
 
-        # Decoded now rather than at reward time, so showing it doesn't
-        # stall a frame. A 0% trial has no visible Gabor to replace, so its
-        # reward GIF appears at the fixation point instead.
+        # Decode now so showing the reward does not stall the display.
         self._reward_asset_name = choice(stored.reward_gifs)
-        reward_center = (
-            self._positions["center"]
-            if self._contrast_percent == 0
-            else self._positions[self._stimulus_side]
-        )
         self._reward_gif = AnimatedGifSprite(
-            GIF_STIMULUS_DIR / self._reward_asset_name, size_px, reward_center
+            GIF_STIMULUS_DIR / self._reward_asset_name, size_px, self._positions[self._stimulus_side]
         )
 
     # endregion stimulus
@@ -478,14 +450,17 @@ class TaskMichelsonContrast(Scene):
 
     def update(self, dt_s: float) -> None:
         self._control_buttons.update(dt_s)
-        # Read before the driver runs, so a returning sample is scored on
-        # the frame it arrives.
-        self._gaze_lost = self._mxbiflow.eye_sample is None
+        self._gaze_sample = self._mxbiflow.eye_sample
+        gaze_lost = self._gaze_sample is None
+        if self._phase in ("fixation", "stimulus") and gaze_lost != self._gaze_lost:
+            if gaze_lost:
+                self._log_gaze_event("gaze_lost")
+            elif self._gaze_lost:
+                self._log_gaze_event("gaze_recovered")
+        self._gaze_lost = gaze_lost
         self._gaze_driver.update()
         self._check_all_trackers()
-        if self._phase == "delay":
-            self._check_fixation_held()
-        elif self._phase == "reward":
+        if self._phase == "reward":
             self._reward_gif.update(dt_s)
         self._prune_trace()
 
@@ -553,57 +528,28 @@ class TaskMichelsonContrast(Scene):
         self._result.fixation_latency_ms = max(
             0.0, monotonic() * 1000 - self._fixation_shown_at_ms
         )
-        self._phase = "delay"
+        self._result.fixation_delay_ms = 0
         if not self._config.stored.keep_fixation_point_after_fixation:
             self._sprites.remove(self._fixation_point)
-
-        delay_ms = round(
-            uniform(
-                self._config.stored.fixation_delay_min_ms,
-                self._config.stored.fixation_delay_max_ms,
-            )
-        )
-        self._result.fixation_delay_ms = delay_ms
-        self._start_phase_timer(delay_ms, self._start_stimulus_phase)
-
-    def _check_fixation_held(self) -> None:
-        """During the delay: gaze leaving the fixation area for longer than
-        the dwell grace (at once when it is disabled) ends the trial as a
-        TIMEOUT. Losing the eye signal is not a departure: the check pauses
-        until gaze returns, which must happen before the Gabor is due (see
-        _start_stimulus_phase)."""
-        if self._is_gaze_lost():
-            return
-        is_inside = any(
-            tracker.last_pos is not None and self._is_in_area(tracker.last_pos, "center")
-            for tracker in self._trackers.values()
-        )
-        if is_inside:
-            self._outside_fixation_since_ms = None
-            return
-        now_ms = monotonic() * 1000
-        if self._outside_fixation_since_ms is None:
-            self._outside_fixation_since_ms = now_ms
-        if now_ms - self._outside_fixation_since_ms >= self._config.dwell_grace_ms:
-            self._resolve(ResultEnum.TIMEOUT, "broke_fixation")
-
-    def _start_stimulus_phase(self) -> None:
-        self._phase_task = None
-        if self._phase != "delay":
-            return
-        # The eye must be back (and on the fixation point) by now.
-        if self._is_gaze_lost():
-            self._result.ended_by_blink = True
-            self._resolve(ResultEnum.TIMEOUT, "broke_fixation")
-            return
-        # Catch a departure in the same frame the delay ends.
-        self._check_fixation_held()
-        if self._phase != "delay":
-            return
-
+        self._cancel_phase_timer()
         self._phase = "stimulus"
-        self._stimulus_onset_ms = monotonic() * 1000
         self._sprites.add(self._gabor)
+        self._mxbiflow.after_next_display_flip(self._on_stimulus_presented)
+
+    def _on_stimulus_presented(self, timestamp_ns: int, monotonic_ns: int) -> None:
+        if not self._running or self._phase != "stimulus":
+            return
+        self._stimulus_onset_ns = timestamp_ns
+        self._stimulus_onset_ms = monotonic_ns / 1_000_000
+        # A window already occupied at onset must be left before it can score.
+        self._inside_side_windows = {
+            touch_id: self._side_windows(tracker.last_pos)
+            for touch_id, tracker in self._trackers.items()
+            if tracker.last_pos is not None
+        }
+        self._start_phase_timer(
+            self._config.stored.response_timeout_ms, self._on_stimulus_ended
+        )
         assert self._gabor.rect is not None
         center = self._gabor.rect.center
         write_target_shown_event(
@@ -612,43 +558,12 @@ class TaskMichelsonContrast(Scene):
             self.name(),
             self._animal.trial_id,
             (round(center[0]), round(center[1])),
+            timestamp_ns=timestamp_ns,
         )
-        self._start_phase_timer(
-            self._config.stored.stimulus_duration_ms, self._on_stimulus_ended
-        )
-
-        # Dwell progress starts from zero against the side areas; input
-        # already down can complete a dwell from where it is.
-        self._reset_trackers()
-        for touch_id, tracker in list(self._trackers.items()):
-            if tracker.last_pos is not None:
-                self._evaluate_tracker(touch_id, tracker.last_pos)
-
-    def _on_side_dwell(self, pos: tuple[int, int]) -> None:
-        """A gaze dwell completed on one of the two side areas."""
-        latency_ms = max(0.0, monotonic() * 1000 - self._stimulus_onset_ms)
-        self._result.response_latency_ms = latency_ms
-        stored = self._config.stored
-
-        if self._contrast_percent == 0:
-            self._resolve(ResultEnum.INCORRECT, "false_alarm")
-        elif not self._is_in_area(pos, self._stimulus_side):
-            self._resolve(ResultEnum.INCORRECT, "wrong_side")
-        elif latency_ms < stored.response_window_min_ms:
-            self._resolve(ResultEnum.TIMEOUT, "early")
-        elif latency_ms > stored.response_window_max_ms:
-            self._resolve(ResultEnum.TIMEOUT, "late")
-        else:
-            self._resolve(ResultEnum.CORRECT, "in_window")
-
     def _on_stimulus_ended(self) -> None:
-        """stimulus_duration_ms passed without a dwell on either side."""
+        """The response deadline passed without an entry."""
         self._phase_task = None
-        if self._phase != "stimulus":
-            return
-        if self._contrast_percent == 0:
-            self._resolve(ResultEnum.CORRECT, "withheld")
-        else:
+        if self._phase == "stimulus":
             self._resolve(ResultEnum.TIMEOUT, "no_response")
 
     def _resolve(self, result: ResultEnum, response: Response) -> None:
@@ -794,7 +709,7 @@ class TaskMichelsonContrast(Scene):
 
     def _draw_tolerance_areas(self, screen: SurfaceType) -> None:
         areas: list[str] = []
-        if self._phase in ("fixation", "delay"):
+        if self._phase == "fixation":
             areas.append("center")
         elif self._phase == "stimulus":
             areas += ["left", "right"]
@@ -833,6 +748,7 @@ class TaskMichelsonContrast(Scene):
         tracker = self._trackers.pop(touch_id, None)
         if tracker is None:
             return
+        self._inside_side_windows.pop(touch_id, None)
 
         now_ms = monotonic() * 1000
         trajectory = self._trajectories.pop(touch_id, [])
@@ -851,9 +767,6 @@ class TaskMichelsonContrast(Scene):
             if tracker.last_pos is not None:
                 self._evaluate_tracker(touch_id, tracker.last_pos)
 
-    def _is_gaze_lost(self) -> bool:
-        return self._gaze_lost and GAZE_TOUCH_ID in self._trackers
-
     def _area_radius_px(self, area: str) -> float:
         if area == "center":
             return self._config.fixation_tolerance_distance_px
@@ -862,64 +775,99 @@ class TaskMichelsonContrast(Scene):
     def _is_in_area(self, pos: tuple[int, int], area: str) -> bool:
         return math.dist(pos, self._positions[area]) <= self._area_radius_px(area)
 
-    def _active_shape_test(self, pos: tuple[int, int]) -> bool | None:
-        """Whether pos is inside an area a dwell can complete on right now,
-        or None when nothing is scored by dwell (dwell time neither
-        accumulates nor resets)."""
-        if self._phase == "fixation":
-            return self._is_in_area(pos, "center")
-        if self._phase == "stimulus":
-            return self._is_in_area(pos, "left") or self._is_in_area(pos, "right")
-        return None
+    def _log_gaze_event(
+        self,
+        kind: GazeEventKind,
+        *,
+        window: Window | None = None,
+        reason: str | None = None,
+    ) -> None:
+        metadata: dict[str, JsonValue] = {"phase": self._phase}
+        if window is not None:
+            metadata["window"] = window
+        if reason is not None:
+            metadata["reason"] = reason
+        sample = self._gaze_sample
+        position = None
+        if sample is not None:
+            metadata["acquisition_ns"] = sample.timestamp_ns
+            position = (round(sample.x), round(sample.y))
+        self._mxbiflow.gaze_event(kind, time_ns(), position=position, metadata=metadata)
+
+    def _side_windows(self, pos: tuple[int, int]) -> set[StimulusSide]:
+        sides: tuple[StimulusSide, ...] = ("left", "right")
+        return {side for side in sides if self._is_in_area(pos, side)}
+
+    def _log_fixation_window(self, is_inside: bool) -> None:
+        if is_inside != self._inside_fixation:
+            self._inside_fixation = is_inside
+            kind = "window_entered" if is_inside else "window_exited"
+            self._log_gaze_event(kind, window="fixation")
+
+    def _check_response(self, touch_id: int, pos: tuple[int, int]) -> None:
+        if self._stimulus_onset_ns is None:
+            return
+        if touch_id == GAZE_TOUCH_ID:
+            sample = self._gaze_sample
+            if sample is None or sample.timestamp_ns < self._stimulus_onset_ns:
+                return
+            latency_ms = (sample.timestamp_ns - self._stimulus_onset_ns) / 1_000_000
+        else:
+            latency_ms = monotonic() * 1000 - self._stimulus_onset_ms
+        if latency_ms > self._config.stored.response_timeout_ms:
+            self._resolve(ResultEnum.TIMEOUT, "no_response")
+            return
+
+        before = self._inside_side_windows.get(touch_id, set())
+        inside = self._side_windows(pos)
+        self._inside_side_windows[touch_id] = inside
+        entered = inside - before
+        if touch_id == GAZE_TOUCH_ID:
+            self._log_fixation_window(self._is_in_area(pos, "center"))
+            for side in sorted(before - inside):
+                self._log_gaze_event("window_exited", window=side)
+            for side in sorted(entered):
+                self._log_gaze_event("window_entered", window=side)
+        if not entered:
+            return
+
+        self._result.response_latency_ms = max(0.0, latency_ms)
+        if self._stimulus_side in entered:
+            self._resolve(ResultEnum.CORRECT, "in_window")
+        else:
+            self._resolve(ResultEnum.INCORRECT, "wrong_side")
 
     def _evaluate_tracker(self, touch_id: int, pos: tuple[int, int]) -> None:
         tracker = self._trackers.get(touch_id)
         if tracker is None:
             return
-        if touch_id == GAZE_TOUCH_ID and self._gaze_lost:
-            self._on_gaze_signal_lost(tracker)
+        is_gaze = touch_id == GAZE_TOUCH_ID
+        if is_gaze and self._gaze_lost:
+            if self._phase == "fixation" and tracker.inside_since_ms is not None:
+                tracker.reset()
+                self._log_gaze_event("fixation_dwell_reset", window="fixation", reason="gaze_lost")
             return
-        # Keep the position current even after a dwell has fired: the
-        # delay phase checks it to see whether fixation is still held.
         tracker.last_pos = pos
-        if tracker.fired:
+        if self._phase == "stimulus":
+            self._check_response(touch_id, pos)
+            return
+        if self._phase != "fixation" or tracker.fired:
             return
 
-        is_inside = self._active_shape_test(pos)
-        if is_inside is None:
-            return
-
+        is_inside = self._is_in_area(pos, "center")
+        if is_gaze:
+            self._log_fixation_window(is_inside)
+        was_dwelling = tracker.inside_since_ms is not None
         fired_now = tracker.update(
             pos,
             is_inside,
-            self._config.stored.min_touch_duration_ms,
+            self._config.stored.fixation_dwell_ms,
             self._config.dwell_grace_ms,
         )
-        if not fired_now:
-            return
-        if self._phase == "fixation":
+        if is_gaze and was_dwelling and tracker.inside_since_ms is None:
+            self._log_gaze_event("fixation_dwell_reset", window="fixation", reason="window_exit")
+        if fired_now:
             self._on_fixation_acquired()
-        elif self._phase == "stimulus":
-            self._on_side_dwell(pos)
-
-    def _on_gaze_signal_lost(self, tracker: DwellTracker) -> None:
-        """The eye tracker has no sample this frame (a blink, or the pupil
-        lost). What that means depends on the phase:
-
-        * fixation - fine: the gaze counts nowhere and any dwell in progress
-          on the fixation point starts over; the trial goes on until a full
-          dwell or fixation_timeout_ms.
-        * delay    - fine: the fixation check pauses until the eye is back,
-          which must happen before the Gabor is due (see
-          _start_stimulus_phase).
-        * stimulus - a TIMEOUT (blinked), left out of the level-up rate.
-        * reward / blank - the trial is already decided; ignored.
-        """
-        if self._phase == "fixation":
-            tracker.reset()
-        elif self._phase == "stimulus":
-            self._result.ended_by_blink = True
-            self._resolve(ResultEnum.TIMEOUT, "blinked")
 
     def _prune_trace(self) -> None:
         max_age_ms = self._config.stored.gaze_trace_duration_ms
