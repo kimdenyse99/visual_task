@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import Literal, Self
 
 from mxbiflow.models.animal import AnimalBaseInfo
@@ -202,8 +203,11 @@ class StoredConfig(BaseModel):
     position_distance_x_cm: float = Field(default=1.5, ge=0)
     position_distance_y_cm: float = Field(default=3.0, ge=0)
 
-    # Gaze must stay inside a tolerance area this long to count.
-    min_touch_duration_ms: NonNegativeInt = 100
+    # How long gaze must stay inside a tolerance area to count, separately
+    # for the fixation point (fixation phase) and the Gabor's side areas
+    # (stimulus phase). 0 counts on the first gaze sample inside the area.
+    fixation_dwell_ms: NonNegativeInt = 100
+    stimulus_dwell_ms: NonNegativeInt = 100
     # Dwell grace: when enabled, gaze may leave a tolerance area for up to
     # dwell_grace_ms without resetting the dwell, or (during the delay)
     # without breaking fixation. When disabled, leaving resets / breaks it
@@ -236,6 +240,18 @@ class StoredConfig(BaseModel):
             raise ValueError(f"reward GIFs not found in {GIF_STIMULUS_DIR}: {missing}")
         return names
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_renamed_settings(cls, data: object) -> object:
+        # Unknown keys are otherwise ignored silently, which would quietly
+        # fall back to the default dwell.
+        if _has_key(data, "min_touch_duration_ms"):
+            raise ValueError(
+                "min_touch_duration_ms was replaced by fixation_dwell_ms and "
+                "stimulus_dwell_ms; rename it in config.json"
+            )
+        return data
+
     @model_validator(mode="after")
     def validate_cross_fields(self) -> Self:
         pairs = (
@@ -263,6 +279,10 @@ class StoredConfig(BaseModel):
                 "cycles/cm, the most this display (pixels_per_cm) can draw"
             )
         return self
+
+
+def _has_key(data: object, key: str) -> bool:
+    return isinstance(data, Mapping) and key in data
 
 
 class StoredConfigs(RootModel[dict[AnimalName, StoredConfig]]):

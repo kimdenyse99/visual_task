@@ -12,6 +12,7 @@ from mxbiflow.models.animal import AnimalBaseInfo
 from pydantic import ValidationError
 from pygame.sprite import Group
 
+from animated_gif_sprite import AnimatedGifSprite, load_gif_frames
 from assets import GIF_STIMULUS_DIR, MARMOSET_IMAGE_PATHS
 from gabor_sprite import GaborSprite, gabor_pixels
 from gaze_input import GAZE_TOUCH_ID
@@ -232,25 +233,25 @@ class ConfigFileTests(unittest.TestCase):
     def _data(self) -> dict[str, Any]:
         return json.loads(CONFIG_PATH.read_text())["default"]
 
-    def test_default_values(self) -> None:
-        stored = StoredConfigs.model_validate({"default": self._data()}).root["default"]
-        self.assertEqual(stored.fixation_timeout_ms, 5000)
-        self.assertEqual(
-            (stored.fixation_delay_min_ms, stored.fixation_delay_max_ms), (100, 200)
-        )
-        self.assertEqual(
-            (stored.response_window_min_ms, stored.response_window_max_ms), (0, 500)
-        )
-        self.assertEqual(stored.inter_trial_duration_ms, 500)
-        self.assertEqual(
-            stored.reward_gifs, ["m001.gif", "m006.gif", "m007.gif", "m009.gif"]
-        )
-        self.assertEqual(stored.target_size_cm, 1.5)
-        self.assertEqual(
-            (stored.gabor_orientation_min_deg, stored.gabor_orientation_max_deg),
-            (0, 180),
-        )
+    def test_shipped_config_is_valid_and_complete(self) -> None:
+        # Values are tuned on the rig, so only check that the file loads
+        # (all validation rules pass) and sets every stage-wide setting
+        # explicitly rather than relying on code defaults.
+        data = self._data()
+        stored = StoredConfigs.model_validate({"default": data}).root["default"]
         self.assertEqual(list(stored.levels), [1, 2, 3, 4])
+        for key in (
+            "fixation_timeout_ms",
+            "fixation_delay_min_ms",
+            "fixation_delay_max_ms",
+            "inter_trial_duration_ms",
+            "reward_duration_ms",
+            "reward_gifs",
+            "target_size_cm",
+            "gabor_orientation_min_deg",
+            "gabor_orientation_max_deg",
+        ):
+            self.assertIn(key, data)
 
     def test_general_settings_are_not_per_level(self) -> None:
         data = self._data()
@@ -713,6 +714,125 @@ class LostGazeSignalTests(unittest.TestCase):
             self._lose(scene)
         self.assertEqual(scene._result.result, ResultEnum.CORRECT)
         self.assertEqual(scene._phase, "blank")
+
+
+class DwellTimerTests(unittest.TestCase):
+    """fixation_dwell_ms applies to the fixation point only;
+    stimulus_dwell_ms to the Gabor's side areas."""
+
+    def test_old_setting_name_is_rejected_with_a_message(self) -> None:
+        with self.assertRaisesRegex(ValidationError, "fixation_dwell_ms"):
+            make_stored_config(min_touch_duration_ms=100)
+
+    def test_config_sets_both_dwell_timers(self) -> None:
+        data = json.loads(CONFIG_PATH.read_text())["default"]
+        self.assertIn("fixation_dwell_ms", data)
+        self.assertIn("stimulus_dwell_ms", data)
+        self.assertNotIn("min_touch_duration_ms", data)
+
+    def test_leaving_the_point_early_restarts_the_count_and_trial_goes_on(
+        self,
+    ) -> None:
+        scene = make_scene(fixation_dwell_ms=100)
+        with Clock() as clock:
+            scene._on_trial_start()
+            for _ in range(3):  # look, then leave before 100 ms, three times
+                scene._on_press(-1, scene._positions["center"])
+                clock.advance_ms(80)
+                scene._on_motion(-1, scene._positions["left"])
+                clock.advance_ms(30)
+                scene._check_all_trackers()
+            self.assertEqual(scene._phase, "fixation")
+            self.assertEqual(scene._result.result, ResultEnum.PENDING)
+            scene._on_motion(-1, scene._positions["center"])
+            clock.advance_ms(101)
+            scene._check_all_trackers()
+        self.assertEqual(scene._phase, "delay")
+
+    def test_stimulus_dwell_is_separate_from_fixation_dwell(self) -> None:
+        scene = make_scene("left", fixation_dwell_ms=100, stimulus_dwell_ms=300)
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)  # fixates with 100 ms
+            scene._on_motion(-1, scene._positions["left"])
+            clock.advance_ms(200)
+            scene._check_all_trackers()
+            self.assertEqual(scene._result.result, ResultEnum.PENDING)
+            clock.advance_ms(101)
+            scene._check_all_trackers()
+        self.assertEqual(scene._result.result, ResultEnum.CORRECT)
+        self.assertAlmostEqual(scene._result.response_latency_ms, 301, places=3)
+
+    def test_zero_stimulus_dwell_counts_on_the_first_sample(self) -> None:
+        scene = make_scene("right", stimulus_dwell_ms=0)
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+            clock.advance_ms(40)
+            scene._on_motion(-1, scene._positions["right"])
+        self.assertEqual(scene._result.result, ResultEnum.CORRECT)
+        self.assertAlmostEqual(scene._result.response_latency_ms, 40, places=3)
+
+    def test_fixation_dwell_can_also_be_zero(self) -> None:
+        scene = make_scene(fixation_dwell_ms=0)
+        scene._on_trial_start()
+        scene._on_press(-1, scene._positions["center"])
+        self.assertEqual(scene._phase, "delay")
+
+
+class AreaOverlapWarningTests(unittest.TestCase):
+    def _warnings(self, **overrides: Any) -> list[str]:
+        config = make_config(**overrides)
+        with patch(f"{SCENE}.logger") as log, patch(
+            f"{SCENE}._overlap_warnings_shown", set[tuple[float, float, float]]()
+        ):
+            TaskMichelsonContrast._warn_if_areas_overlap(config)
+            TaskMichelsonContrast._warn_if_areas_overlap(config)
+        return [c.args[0] for c in log.warning.call_args_list]
+
+    def test_overlapping_areas_warn_once(self) -> None:
+        # main's settings at the time: 1.8 cm tolerances, 2 cm Gabor,
+        # 0.3 cm fixation point -> the areas overlap by about 71 px.
+        warnings = self._warnings(
+            fixation_point_radius_cm=0.3,
+            fixation_tolerance_cm=1.8,
+            stimulus_tolerance_cm=1.8,
+            target_size_cm=2.0,
+        )
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("overlap", warnings[0])
+
+    def test_separate_areas_do_not_warn(self) -> None:
+        self.assertEqual(self._warnings(), [])
+
+
+class RewardGifCacheTests(unittest.TestCase):
+    def test_gifs_are_decoded_once_and_shared(self) -> None:
+        path = GIF_STIMULUS_DIR / "m009.gif"
+        first = load_gif_frames(path, 50)
+        self.assertIs(load_gif_frames(path, 50), first)
+        a = AnimatedGifSprite(path, 50, (0, 0))
+        b = AnimatedGifSprite(path, 50, (10, 10))
+        self.assertIs(a._frames, b._frames)
+        # Playback position is still per sprite.
+        a.update(1.0)
+        self.assertEqual(b._current_index, 0)
+
+    def test_sizes_are_cached_separately(self) -> None:
+        path = GIF_STIMULUS_DIR / "m009.gif"
+        small = load_gif_frames(path, 20)[0][0]
+        large = load_gif_frames(path, 40)[0][0]
+        self.assertEqual(small.get_size(), (20, 20))
+        self.assertEqual(large.get_size(), (40, 40))
+
+    def test_first_trial_decodes_every_reward_gif(self) -> None:
+        from animated_gif_sprite import _load_gif_frames
+
+        scene = make_scene()  # runs _init_visual_stimulus
+        size = max(1, round(scene._config.target_size_px))
+        misses = _load_gif_frames.cache_info().misses
+        for name in scene._config.stored.reward_gifs:
+            load_gif_frames(GIF_STIMULUS_DIR / name, size)
+        # Every reward GIF was already decoded, whichever one was picked.
+        self.assertEqual(_load_gif_frames.cache_info().misses, misses)
 
 
 class EndOfTrialTests(unittest.TestCase):

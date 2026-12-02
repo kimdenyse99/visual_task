@@ -4,7 +4,7 @@ Trial flow (one scene instance per trial, like every other stage here):
 
 1. fixation  - the fixation point appears at the center position. Gaze must
                stay within fixation_tolerance_cm of it for
-               min_touch_duration_ms. Leaving the area resets that (after
+               fixation_dwell_ms. Leaving the area resets that (after
                dwell_grace_ms, if dwell_grace_enabled). Not done within
                fixation_timeout_ms: TIMEOUT.
 2. delay     - a random fixation_delay_min_ms..max_ms gap. Gaze must stay
@@ -12,8 +12,8 @@ Trial flow (one scene instance per trial, like every other stage here):
                stays or goes per keep_fixation_point_after_fixation.
 3. stimulus  - a Gabor appears on the left or right, at a contrast drawn
                from the level's weighted list and a random orientation.
-               * contrast > 0: a gaze dwell on it (within
-                 stimulus_tolerance_cm) that completes inside the reward
+               * contrast > 0: a gaze dwell of stimulus_dwell_ms on it
+                 (within stimulus_tolerance_cm) that completes inside the reward
                  time window is CORRECT. Before or after the window is a
                  TIMEOUT (early / late); on the other side is INCORRECT;
                  neither side within stimulus_duration_ms is a TIMEOUT.
@@ -71,7 +71,7 @@ from pygame.draw import line as draw_line
 from pygame.sprite import Group, Sprite
 from rich.pretty import pprint
 
-from animated_gif_sprite import AnimatedGifSprite
+from animated_gif_sprite import AnimatedGifSprite, load_gif_frames
 from assets import GIF_STIMULUS_DIR
 from dwell import DwellTracker
 from gabor_sprite import GaborSprite
@@ -132,6 +132,9 @@ class FixationPoint(Sprite):
 # as visual_3pt_calibration_v2: only stashed when a trial ends normally.
 _pending_touch_positions: dict[int, tuple[int, int]] | None = None
 
+# Area layouts already warned about, so the warning shows once per run.
+_overlap_warnings_shown: set[tuple[float, float, float]] = set()
+
 
 class TaskMichelsonContrast(Scene):
     level_table: ClassVar[dict[str, list[int]]] = LEVEL_TABLE
@@ -164,6 +167,7 @@ class TaskMichelsonContrast(Scene):
         self._data_logger = self._init_data_logger(self._mxbiflow, self._animal)
         self._control_buttons = self._init_control_buttons()
 
+        self._warn_if_areas_overlap(self._config)
         self._init_visual_stimulus(self._config)
 
         self._trackers: dict[int, DwellTracker] = {}
@@ -383,9 +387,13 @@ class TaskMichelsonContrast(Scene):
             phase_deg=stored.gabor_phase_deg,
         )
 
-        # Decoded now rather than at reward time, so showing it doesn't
-        # stall a frame. A 0% trial has no visible Gabor to replace, so its
-        # reward GIF appears at the fixation point instead.
+        # Decode every reward GIF now - only the first trial of a run pays
+        # for it - so neither showing the GIF nor setting up the next trial
+        # stalls (load_gif_frames caches them for the rest of the run).
+        for name in stored.reward_gifs:
+            load_gif_frames(GIF_STIMULUS_DIR / name, size_px)
+        # A 0% trial has no visible Gabor to replace, so its reward GIF
+        # appears at the fixation point instead.
         self._reward_asset_name = choice(stored.reward_gifs)
         reward_center = (
             self._positions["center"]
@@ -394,6 +402,33 @@ class TaskMichelsonContrast(Scene):
         )
         self._reward_gif = AnimatedGifSprite(
             GIF_STIMULUS_DIR / self._reward_asset_name, size_px, reward_center
+        )
+
+    @classmethod
+    def _warn_if_areas_overlap(cls, config: Config) -> None:
+        """Log a warning (once per layout per run) when the fixation area
+        overlaps a side area: gaze held in the overlap counts toward that
+        side as soon as the Gabor appears, so a side dwell can complete
+        without the eye moving."""
+        positions = cls._stimulus_positions(config)
+        fixation_r = config.fixation_tolerance_distance_px
+        stimulus_r = config.stimulus_tolerance_distance_px
+        distance = math.dist(positions["center"], positions["left"])
+        overlap = fixation_r + stimulus_r - distance
+        key = (round(fixation_r, 1), round(stimulus_r, 1), round(distance, 1))
+        if overlap <= 0 or key in _overlap_warnings_shown:
+            return
+        _overlap_warnings_shown.add(key)
+        logger.warning(
+            "Fixation and stimulus tolerance areas overlap by {:.0f} px "
+            "(fixation radius {:.0f} px + stimulus radius {:.0f} px > {:.0f} px "
+            "apart): gaze in the overlap counts toward that side as soon as "
+            "the Gabor appears. Reduce fixation_tolerance_cm / "
+            "stimulus_tolerance_cm or move the positions apart.",
+            overlap,
+            fixation_r,
+            stimulus_r,
+            distance,
         )
 
     # endregion stimulus
@@ -889,12 +924,13 @@ class TaskMichelsonContrast(Scene):
         if is_inside is None:
             return
 
-        fired_now = tracker.update(
-            pos,
-            is_inside,
-            self._config.stored.min_touch_duration_ms,
-            self._config.dwell_grace_ms,
+        stored = self._config.stored
+        dwell_ms = (
+            stored.fixation_dwell_ms
+            if self._phase == "fixation"
+            else stored.stimulus_dwell_ms
         )
+        fired_now = tracker.update(pos, is_inside, dwell_ms, self._config.dwell_grace_ms)
         if not fired_now:
             return
         if self._phase == "fixation":
