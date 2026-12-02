@@ -1,9 +1,9 @@
-"""Train gaze responses to a 50% or 100% contrast Gabor.
+"""Train gaze responses to a Gabor with per-level contrast settings.
 
-An initial fixation dwell is followed by a left or right Gabor. The first
-new entry into either side window after presentation decides the trial.
-Missing gaze resets only the initial fixation dwell; after presentation
-the Gabor stays visible and the response clock keeps running.
+An initial fixation dwell and optional configured delay are followed by a
+left or right Gabor. Gaze inside a side window at or after presentation is
+scored immediately. After presentation, missing gaze leaves the Gabor visible
+and the response clock keeps running.
 """
 
 import math
@@ -56,7 +56,6 @@ from trial_events import write_target_shown_event
 from .models import (
     LEVEL_TABLE,
     PATH,
-    TRAINING_CONTRASTS,
     Config,
     Response,
     Result,
@@ -73,7 +72,7 @@ if TYPE_CHECKING:
     from mxbiflow.models import Animal
     from pygame.surface import Surface as SurfaceType
 
-type Phase = Literal["blank", "fixation", "stimulus", "reward"]
+type Phase = Literal["blank", "fixation", "delay", "stimulus", "reward"]
 type Window = Literal["fixation", "left", "right"]
 
 
@@ -135,6 +134,7 @@ class TaskMichelsonContrast(Scene):
         self._gaze_lost: bool | None = None
         self._inside_fixation = False
         self._inside_side_windows: dict[int, set[StimulusSide]] = {}
+        self._outside_fixation_since_ms: float | None = None
 
         self._animal = self._mxbiflow.session.require_current_animal()
         self._config = self._init_config(self._animal, self._mxbiflow)
@@ -319,13 +319,8 @@ class TaskMichelsonContrast(Scene):
 
     @staticmethod
     def _pick_contrast_percent(config: Config) -> float:
-        weights = {
-            option.contrast_percent: option.weight for option in config.level_config.contrasts
-        }
-        return choices(
-            TRAINING_CONTRASTS,
-            weights=[weights.get(contrast, 1.0) for contrast in TRAINING_CONTRASTS],
-        )[0]
+        options = config.level_config.contrasts
+        return choices(options, weights=[option.weight for option in options])[0].contrast_percent
 
     def _init_visual_stimulus(self, config: Config) -> None:
         stored = config.stored
@@ -364,8 +359,12 @@ class TaskMichelsonContrast(Scene):
 
         # Decode now so showing the reward does not stall the display.
         self._reward_asset_name = choice(stored.reward_gifs)
+        reward_center = (
+            self._positions["center"] if self._contrast_percent == 0
+            else self._positions[self._stimulus_side]
+        )
         self._reward_gif = AnimatedGifSprite(
-            GIF_STIMULUS_DIR / self._reward_asset_name, size_px, self._positions[self._stimulus_side]
+            GIF_STIMULUS_DIR / self._reward_asset_name, size_px, reward_center
         )
 
     # endregion stimulus
@@ -450,19 +449,24 @@ class TaskMichelsonContrast(Scene):
 
     def update(self, dt_s: float) -> None:
         self._control_buttons.update(dt_s)
+        self._poll_gaze()
+        self._gaze_driver.update()
+        self._check_all_trackers()
+        if self._phase == "delay":
+            self._check_fixation_held()
+        elif self._phase == "reward":
+            self._reward_gif.update(dt_s)
+        self._prune_trace()
+
+    def _poll_gaze(self) -> None:
         self._gaze_sample = self._mxbiflow.eye_sample
         gaze_lost = self._gaze_sample is None
-        if self._phase in ("fixation", "stimulus") and gaze_lost != self._gaze_lost:
+        if self._phase in ("fixation", "delay", "stimulus") and gaze_lost != self._gaze_lost:
             if gaze_lost:
                 self._log_gaze_event("gaze_lost")
             elif self._gaze_lost:
                 self._log_gaze_event("gaze_recovered")
         self._gaze_lost = gaze_lost
-        self._gaze_driver.update()
-        self._check_all_trackers()
-        if self._phase == "reward":
-            self._reward_gif.update(dt_s)
-        self._prune_trace()
 
     def draw(self, screen: SurfaceType) -> None:
         screen.blit(self._background, (0, 0))
@@ -528,9 +532,43 @@ class TaskMichelsonContrast(Scene):
         self._result.fixation_latency_ms = max(
             0.0, monotonic() * 1000 - self._fixation_shown_at_ms
         )
-        self._result.fixation_delay_ms = 0
+        self._phase = "delay"
         if not self._config.stored.keep_fixation_point_after_fixation:
             self._sprites.remove(self._fixation_point)
+        stored = self._config.stored
+        delay_ms = round(uniform(stored.fixation_delay_min_ms, stored.fixation_delay_max_ms))
+        self._result.fixation_delay_ms = delay_ms
+        if delay_ms:
+            self._start_phase_timer(delay_ms, self._start_stimulus_phase)
+        else:
+            self._start_stimulus_phase()
+
+    def _is_gaze_lost(self) -> bool:
+        return bool(self._gaze_lost and GAZE_TOUCH_ID in self._trackers)
+
+    def _check_fixation_held(self) -> None:
+        if self._is_gaze_lost():
+            return
+        if any(tracker.last_pos is not None and self._is_in_area(tracker.last_pos, "center")
+               for tracker in self._trackers.values()):
+            self._outside_fixation_since_ms = None
+            return
+        now_ms = monotonic() * 1000
+        if self._outside_fixation_since_ms is None:
+            self._outside_fixation_since_ms = now_ms
+        if now_ms - self._outside_fixation_since_ms >= self._config.dwell_grace_ms:
+            self._resolve(ResultEnum.TIMEOUT, "broke_fixation")
+
+    def _start_stimulus_phase(self) -> None:
+        if self._phase != "delay":
+            return
+        if self._is_gaze_lost():
+            self._result.ended_by_blink = True
+            self._resolve(ResultEnum.TIMEOUT, "broke_fixation")
+            return
+        self._check_fixation_held()
+        if self._phase != "delay":
+            return
         self._cancel_phase_timer()
         self._phase = "stimulus"
         self._sprites.add(self._gabor)
@@ -541,15 +579,18 @@ class TaskMichelsonContrast(Scene):
             return
         self._stimulus_onset_ns = timestamp_ns
         self._stimulus_onset_ms = monotonic_ns / 1_000_000
-        # A window already occupied at onset must be left before it can score.
-        self._inside_side_windows = {
-            touch_id: self._side_windows(tracker.last_pos)
-            for touch_id, tracker in self._trackers.items()
-            if tracker.last_pos is not None
-        }
+        # A window already occupied at onset is eligible for an immediate response.
+        self._inside_side_windows.clear()
         self._start_phase_timer(
-            self._config.stored.response_timeout_ms, self._on_stimulus_ended
+            self._config.stored.stimulus_duration_ms, self._on_stimulus_ended
         )
+        self._poll_gaze()
+        sample = self._gaze_sample
+        if sample is not None:
+            self._check_response(GAZE_TOUCH_ID, (round(sample.x), round(sample.y)))
+        for touch_id, tracker in self._trackers.items():
+            if self._phase == "stimulus" and touch_id != GAZE_TOUCH_ID and tracker.last_pos is not None:
+                self._check_response(touch_id, tracker.last_pos)
         assert self._gabor.rect is not None
         center = self._gabor.rect.center
         write_target_shown_event(
@@ -562,8 +603,11 @@ class TaskMichelsonContrast(Scene):
         )
     def _on_stimulus_ended(self) -> None:
         """The response deadline passed without an entry."""
-        self._phase_task = None
-        if self._phase == "stimulus":
+        if self._phase != "stimulus":
+            return
+        if self._contrast_percent == 0:
+            self._resolve(ResultEnum.CORRECT, "withheld")
+        else:
             self._resolve(ResultEnum.TIMEOUT, "no_response")
 
     def _resolve(self, result: ResultEnum, response: Response) -> None:
@@ -709,7 +753,7 @@ class TaskMichelsonContrast(Scene):
 
     def _draw_tolerance_areas(self, screen: SurfaceType) -> None:
         areas: list[str] = []
-        if self._phase == "fixation":
+        if self._phase in ("fixation", "delay"):
             areas.append("center")
         elif self._phase == "stimulus":
             areas += ["left", "right"]
@@ -809,13 +853,14 @@ class TaskMichelsonContrast(Scene):
             return
         if touch_id == GAZE_TOUCH_ID:
             sample = self._gaze_sample
-            if sample is None or sample.timestamp_ns < self._stimulus_onset_ns:
+            if sample is None:
                 return
-            latency_ms = (sample.timestamp_ns - self._stimulus_onset_ns) / 1_000_000
+            latency_ms = max(0.0, (sample.timestamp_ns - self._stimulus_onset_ns) / 1_000_000)
         else:
-            latency_ms = monotonic() * 1000 - self._stimulus_onset_ms
-        if latency_ms > self._config.stored.response_timeout_ms:
-            self._resolve(ResultEnum.TIMEOUT, "no_response")
+            latency_ms = max(0.0, monotonic() * 1000 - self._stimulus_onset_ms)
+        stored = self._config.stored
+        if latency_ms > stored.stimulus_duration_ms:
+            self._on_stimulus_ended()
             return
 
         before = self._inside_side_windows.get(touch_id, set())
@@ -831,11 +876,17 @@ class TaskMichelsonContrast(Scene):
         if not entered:
             return
 
-        self._result.response_latency_ms = max(0.0, latency_ms)
-        if self._stimulus_side in entered:
-            self._resolve(ResultEnum.CORRECT, "in_window")
-        else:
+        self._result.response_latency_ms = latency_ms
+        if self._contrast_percent == 0:
+            self._resolve(ResultEnum.INCORRECT, "false_alarm")
+        elif self._stimulus_side not in entered:
             self._resolve(ResultEnum.INCORRECT, "wrong_side")
+        elif latency_ms < stored.response_window_min_ms:
+            self._resolve(ResultEnum.TIMEOUT, "early")
+        elif latency_ms > stored.response_window_max_ms:
+            self._resolve(ResultEnum.TIMEOUT, "late")
+        else:
+            self._resolve(ResultEnum.CORRECT, "in_window")
 
     def _evaluate_tracker(self, touch_id: int, pos: tuple[int, int]) -> None:
         tracker = self._trackers.get(touch_id)
@@ -851,6 +902,8 @@ class TaskMichelsonContrast(Scene):
         if self._phase == "stimulus":
             self._check_response(touch_id, pos)
             return
+        if self._phase == "delay" and is_gaze:
+            self._log_fixation_window(self._is_in_area(pos, "center"))
         if self._phase != "fixation" or tracker.fired:
             return
 
@@ -861,7 +914,7 @@ class TaskMichelsonContrast(Scene):
         fired_now = tracker.update(
             pos,
             is_inside,
-            self._config.stored.fixation_dwell_ms,
+            self._config.stored.min_touch_duration_ms,
             self._config.dwell_grace_ms,
         )
         if is_gaze and was_dwelling and tracker.inside_since_ms is None:
