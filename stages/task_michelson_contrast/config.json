@@ -14,7 +14,7 @@
     "gaze_trace_duration_ms": 500,
     "show_tolerance_areas": false,
 
-    "fixation_point_radius_cm": 0.50,
+    "fixation_point_radius_cm": 0.3,
     "fixation_point_inner_radius_ratio": 0.4,
     "keep_fixation_point_after_fixation": true,
     "fixation_timeout_ms": 5000,
