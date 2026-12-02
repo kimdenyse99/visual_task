@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 from mxbiflow.models.animal import AnimalBaseInfo
 from pydantic import ValidationError
+from pygame import Surface
 from pygame.sprite import Group
 
 from assets import GIF_STIMULUS_DIR, MARMOSET_IMAGE_PATHS
@@ -232,25 +233,25 @@ class ConfigFileTests(unittest.TestCase):
     def _data(self) -> dict[str, Any]:
         return json.loads(CONFIG_PATH.read_text())["default"]
 
-    def test_default_values(self) -> None:
-        stored = StoredConfigs.model_validate({"default": self._data()}).root["default"]
-        self.assertEqual(stored.fixation_timeout_ms, 5000)
-        self.assertEqual(
-            (stored.fixation_delay_min_ms, stored.fixation_delay_max_ms), (100, 200)
-        )
-        self.assertEqual(
-            (stored.response_window_min_ms, stored.response_window_max_ms), (0, 500)
-        )
-        self.assertEqual(stored.inter_trial_duration_ms, 500)
-        self.assertEqual(
-            stored.reward_gifs, ["m001.gif", "m006.gif", "m007.gif", "m009.gif"]
-        )
-        self.assertEqual(stored.target_size_cm, 1.5)
-        self.assertEqual(
-            (stored.gabor_orientation_min_deg, stored.gabor_orientation_max_deg),
-            (0, 180),
-        )
+    def test_shipped_config_is_valid_and_complete(self) -> None:
+        # Values are tuned on the rig, so only check that the file loads
+        # (all validation rules pass) and sets every stage-wide setting
+        # explicitly rather than relying on code defaults.
+        data = self._data()
+        stored = StoredConfigs.model_validate({"default": data}).root["default"]
         self.assertEqual(list(stored.levels), [1, 2, 3, 4])
+        for key in (
+            "fixation_timeout_ms",
+            "fixation_delay_min_ms",
+            "fixation_delay_max_ms",
+            "inter_trial_duration_ms",
+            "reward_duration_ms",
+            "reward_gifs",
+            "target_size_cm",
+            "gabor_orientation_min_deg",
+            "gabor_orientation_max_deg",
+        ):
+            self.assertIn(key, data)
 
     def test_general_settings_are_not_per_level(self) -> None:
         data = self._data()
@@ -713,6 +714,58 @@ class LostGazeSignalTests(unittest.TestCase):
             self._lose(scene)
         self.assertEqual(scene._result.result, ResultEnum.CORRECT)
         self.assertEqual(scene._phase, "blank")
+
+
+class ToleranceAreaEventTests(unittest.TestCase):
+    """The fixation point and Gabor events carry their gaze tolerance areas
+    for MX Eye."""
+
+    def _draw(self, scene: Any) -> None:
+        scene._result_widget = Mock()
+        scene.draw(Surface((1920, 1080)))
+
+    def _event(self, scene: Any, stimulus_id: str) -> dict[str, Any]:
+        calls = [
+            c for c in scene._mxbiflow.stimulus_event.call_args_list
+            if c.args[1] == stimulus_id
+        ]
+        return calls[-1].kwargs["metadata"]
+
+    def test_fixation_event_carries_its_tolerance_area(self) -> None:
+        scene = make_scene()
+        scene._on_trial_start()
+        self._draw(scene)
+        self.assertEqual(
+            self._event(scene, "fixation")["tolerance_area"],
+            {"radius": scene._config.fixation_tolerance_distance_px, "unit": "px"},
+        )
+
+    def test_gabor_event_carries_both_side_areas(self) -> None:
+        scene = make_scene("right", contrast=50)
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+        self._draw(scene)
+        metadata = self._event(scene, "target")
+        radius = scene._config.stimulus_tolerance_distance_px
+        self.assertEqual(
+            metadata["tolerance_area"],
+            [
+                {"radius": radius, "unit": "px", "position": list(scene._positions["left"])},
+                {"radius": radius, "unit": "px", "position": list(scene._positions["right"])},
+            ],
+        )
+        self.assertEqual(metadata["side"], "right")
+        self.assertEqual(metadata["contrast_percent"], 50)
+
+    def test_redrawing_sends_no_extra_events(self) -> None:
+        scene = make_scene()
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+        for _ in range(5):
+            self._draw(scene)
+        kinds = [c.args[0] for c in scene._mxbiflow.stimulus_event.call_args_list]
+        self.assertNotIn("stimulus_changed", kinds)
+        self.assertEqual(kinds.count("stimulus_shown"), 2)  # fixation + Gabor
 
 
 class EndOfTrialTests(unittest.TestCase):

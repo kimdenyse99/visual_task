@@ -20,6 +20,7 @@ class StimulusEvents:
         *,
         target_type: str | None = None,
         target_metadata: dict[str, Any] | None = None,
+        fixation_metadata: dict[str, Any] | None = None,
     ) -> None:
         """Call from draw(), once the final visible sprite group is known.
 
@@ -29,6 +30,10 @@ class StimulusEvents:
         target_type / target_metadata describe a target that is neither a
         GIF nor a plain circle (e.g. a Gabor patch and its parameters);
         they take precedence over asset when given.
+
+        fixation_metadata is sent with the fixation point (e.g. its gaze
+        tolerance area). Keep it constant within a trial: any change in a
+        stimulus's description is reported as a stimulus_changed event.
         """
         visible: dict[str, dict[str, Any]] = {}
         for stimulus_id, sprite in (("fixation", fixation), ("target", target)):
@@ -37,7 +42,9 @@ class StimulusEvents:
             assert sprite.rect is not None
             stimulus_type = "circle"
             metadata: dict[str, Any] = {}
-            if stimulus_id == "target":
+            if stimulus_id == "fixation":
+                metadata = dict(fixation_metadata or {})
+            elif stimulus_id == "target":
                 if target_type is not None:
                     stimulus_type = target_type
                     metadata = dict(target_metadata or {})

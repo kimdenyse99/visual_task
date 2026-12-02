@@ -58,6 +58,35 @@ class StimulusEventTests(unittest.TestCase):
             flow.stimulus_event.call_args.args, ("stimulus_hidden", "target")
         )
 
+    def test_fixation_metadata_is_sent_and_stable_values_add_no_events(self):
+        flow = Mock()
+        events = StimulusEvents(flow)
+        fixation = sprite((100, 200))
+        group = Group(fixation)
+        area = {"tolerance_area": {"radius": 69.0, "unit": "px"}}
+        events.present(group, fixation, None, fixation_metadata=area)
+        self.assertEqual(flow.stimulus_event.call_args.kwargs["metadata"], area)
+        # A fresh dict with the same values on later frames is no change.
+        for _ in range(3):
+            events.present(
+                group,
+                fixation,
+                None,
+                fixation_metadata={"tolerance_area": {"radius": 69.0, "unit": "px"}},
+            )
+        self.assertEqual(flow.stimulus_event.call_count, 1)
+        # Mutating the caller's dict afterwards doesn't alter what was sent.
+        area["extra"] = True
+        events.present(group, fixation, None, fixation_metadata=dict(area))
+        self.assertEqual(flow.stimulus_event.call_args.args[0], "stimulus_changed")
+
+    def test_fixation_metadata_defaults_to_empty(self):
+        flow = Mock()
+        events = StimulusEvents(flow)
+        fixation = sprite((100, 200))
+        events.present(Group(fixation), fixation, None)
+        self.assertEqual(flow.stimulus_event.call_args.kwargs["metadata"], {})
+
     def test_normal_removal_and_unpresented_stimulus(self):
         flow = Mock()
         events = StimulusEvents(flow)
