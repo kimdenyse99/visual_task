@@ -861,12 +861,6 @@ class SettlementTests(unittest.TestCase):
                     response="broke_fixation",
                     contrast=0,
                 ),
-                6: make_result(
-                    trial_id=6,
-                    result=ResultEnum.TIMEOUT,
-                    response="blinked",
-                    ended_by_blink=True,
-                ),
             }
         )
         scene._load_trials = Mock(return_value=trials)
@@ -876,7 +870,7 @@ class SettlementTests(unittest.TestCase):
         self.assertIn("Timeout 0", summary)
         self.assertIn("0% 1/2", summary)
         self.assertIn("No fix 2", summary)
-        self.assertIn("Blink 1", summary)
+        self.assertNotIn("Blink", summary)
 
 
 if __name__ == "__main__":

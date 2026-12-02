@@ -748,7 +748,6 @@ class TaskMichelsonContrast(Scene):
         zero_total = 0
         zero_rewarded = 0
         no_fixation = 0
-        blinked = 0
         reward = 0
         for trial in self._load_trials().root.values():
             reward += trial.trial_reward_count + trial.trial_manual_reward_count
@@ -757,9 +756,6 @@ class TaskMichelsonContrast(Scene):
                 continue
             if trial.is_fixation_failure:
                 no_fixation += 1
-                continue
-            if trial.response == "blinked":
-                blinked += 1
                 continue
             if trial.is_zero_contrast:
                 zero_total += 1
@@ -780,7 +776,6 @@ class TaskMichelsonContrast(Scene):
             f"Timeout {counts[ResultEnum.TIMEOUT]} | "
             f"0% {zero_rewarded}/{zero_total} | "
             f"No fix {no_fixation} | "
-            f"Blink {blinked} | "
             f"Reward {reward} | "
             f"Cancelled {counts[ResultEnum.CANCELLED]}"
         )
