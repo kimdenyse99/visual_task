@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import Literal, Self
 
 from mxbiflow.models.animal import AnimalBaseInfo
@@ -202,7 +203,8 @@ class StoredConfig(BaseModel):
     position_distance_y_cm: float = Field(default=3.0, ge=0)
 
     # Gaze must stay inside the initial fixation window this long to count.
-    min_touch_duration_ms: NonNegativeInt = 100
+    # (The Gabor's side windows score on first entry, with no dwell.)
+    fixation_dwell_ms: NonNegativeInt = 100
     # Dwell grace: when enabled, gaze may leave a tolerance area for up to
     # dwell_grace_ms without resetting the dwell, or (during the delay)
     # without breaking fixation. When disabled, leaving resets / breaks it
@@ -235,6 +237,18 @@ class StoredConfig(BaseModel):
             raise ValueError(f"reward GIFs not found in {GIF_STIMULUS_DIR}: {missing}")
         return names
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_renamed_settings(cls, data: object) -> object:
+        # Unknown keys are otherwise ignored silently, which would quietly
+        # fall back to the default dwell.
+        if _has_key(data, "min_touch_duration_ms"):
+            raise ValueError(
+                "min_touch_duration_ms was renamed fixation_dwell_ms; "
+                "rename it in config.json"
+            )
+        return data
+
     @model_validator(mode="after")
     def validate_cross_fields(self) -> Self:
         pairs = (
@@ -262,6 +276,10 @@ class StoredConfig(BaseModel):
                 "cycles/cm, the most this display (pixels_per_cm) can draw"
             )
         return self
+
+
+def _has_key(data: object, key: str) -> bool:
+    return isinstance(data, Mapping) and key in data
 
 
 class StoredConfigs(RootModel[dict[AnimalName, StoredConfig]]):

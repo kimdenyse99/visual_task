@@ -83,7 +83,7 @@ class StartupFlowTests(unittest.TestCase):
 
             main.main()
 
-        init_gameloop.assert_called_once_with(scene_manager, 30)
+        init_gameloop.assert_called_once_with(scene_manager, 60)
         game.play.assert_called_once_with()
         run_session_summary.assert_called_once_with()
         self.assertEqual(events, ["pygame", "summary", "post-processing"])

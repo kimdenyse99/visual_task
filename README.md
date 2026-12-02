@@ -65,7 +65,7 @@ On the Windows lab machine, `run_visual_task.bat` does the same from the
 checkout directory (edit the hard-coded path in it if your checkout lives
 elsewhere).
 
-The run starts the `mxbiflow` setup wizard, runs the session at 30 FPS, then
+The run starts the `mxbiflow` setup wizard, runs the session at 60 FPS, then
 shows a session summary and runs post-processing. Results are written by
 `mxbiflow`'s data logger in the session's data directory.
 

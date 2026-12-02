@@ -23,6 +23,7 @@ frame like any other sprite.
 Requires Pillow (PIL) - see pyproject.toml.
 """
 
+from functools import cache
 from pathlib import Path
 
 from PIL import Image
@@ -55,35 +56,9 @@ class AnimatedGifSprite(Sprite):
     ) -> None:
         super().__init__()
 
-        self._frames: list[Surface] = []
-        self._durations_ms: list[float] = []
-
-        with Image.open(path) as gif:
-            frame_index = 0
-            while True:
-                try:
-                    gif.seek(frame_index)
-                except EOFError:
-                    break
-
-                frame = gif.convert("RGBA")
-                duration_ms = frame.info.get("duration", 100)
-                # Some GIFs declare a 0ms (or missing) duration for one
-                # or more frames, which would otherwise make this frame
-                # flash by in a single update() call, effectively
-                # invisible - clamp to a sane minimum instead.
-                duration_ms = max(20, duration_ms)
-
-                surface = image_frombytes(frame.tobytes(), frame.size, frame.mode)
-                if size is not None:
-                    surface = scale(surface, (size, size))
-
-                self._frames.append(surface)
-                self._durations_ms.append(duration_ms)
-                frame_index += 1
-
-        if not self._frames:
-            raise ValueError(f"No frames decoded from GIF: {path}")
+        # Decoded once per (file, size) for the whole run and shared: the
+        # frames are only ever blitted, never modified.
+        self._frames, self._durations_ms = load_gif_frames(path, size)
 
         self._current_index = 0
         self._elapsed_in_frame_ms = 0.0
@@ -108,3 +83,54 @@ class AnimatedGifSprite(Sprite):
         center = self.rect.center
         self.image = self._frames[self._current_index]
         self.rect = self.image.get_rect(center=center)
+
+
+def load_gif_frames(
+    path: Path, size: int | None = None
+) -> tuple[tuple[Surface, ...], tuple[float, ...]]:
+    """Every frame of a GIF (scaled to size x size if given) and each
+    frame's duration in ms.
+
+    Cached per (file, size) for the life of the process. Decoding a large
+    GIF takes from tens of ms to over a second on a Raspberry Pi, and
+    stages build a new sprite every trial, so decoding each time made the
+    gap between trials depend on which GIF was picked. Call it ahead of
+    time (e.g. from a stage's first trial) to pay that cost once, up front.
+    """
+    return _load_gif_frames(Path(path).resolve(), size)
+
+
+@cache
+def _load_gif_frames(
+    path: Path, size: int | None
+) -> tuple[tuple[Surface, ...], tuple[float, ...]]:
+    frames: list[Surface] = []
+    durations_ms: list[float] = []
+
+    with Image.open(path) as gif:
+        frame_index = 0
+        while True:
+            try:
+                gif.seek(frame_index)
+            except EOFError:
+                break
+
+            frame = gif.convert("RGBA")
+            duration_ms = frame.info.get("duration", 100)
+            # Some GIFs declare a 0ms (or missing) duration for one or
+            # more frames, which would otherwise make this frame flash by
+            # in a single update() call, effectively invisible - clamp to
+            # a sane minimum instead.
+            duration_ms = max(20, duration_ms)
+
+            surface = image_frombytes(frame.tobytes(), frame.size, frame.mode)
+            if size is not None:
+                surface = scale(surface, (size, size))
+
+            frames.append(surface)
+            durations_ms.append(duration_ms)
+            frame_index += 1
+
+    if not frames:
+        raise ValueError(f"No frames decoded from GIF: {path}")
+    return tuple(frames), tuple(durations_ms)
