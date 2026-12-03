@@ -11,6 +11,7 @@ import numpy as np
 from mxbiflow.driver.eyetracker.eyetracker import EyeSample
 from mxbiflow.models.animal import AnimalBaseInfo
 from pydantic import ValidationError
+from pygame import Surface
 from pygame.sprite import Group
 
 from animated_gif_sprite import AnimatedGifSprite, load_gif_frames
@@ -871,6 +872,31 @@ class SettlementTests(unittest.TestCase):
         self.assertIn("0% 1/2", summary)
         self.assertIn("No fix 2", summary)
         self.assertNotIn("Blink", summary)
+
+
+class ToleranceAreaOutlineTests(unittest.TestCase):
+    def _circles(self, scene: Any) -> list[Any]:
+        scene._result_widget = Mock()
+        with patch(f"{SCENE}.draw_circle") as circle:
+            scene.draw(Surface((1920, 1080)))
+        return circle.call_args_list
+
+    def test_all_three_areas_are_shown_in_every_phase(self) -> None:
+        scene = make_scene(show_tolerance_areas=True)
+        expected = {
+            (scene._positions[area], round(scene._area_radius_px(area)))
+            for area in ("center", "left", "right")
+        }
+        for phase in ("fixation", "delay", "stimulus", "reward", "blank"):
+            scene._phase = phase
+            drawn = {(c.args[2], c.args[3]) for c in self._circles(scene)}
+            self.assertEqual(drawn, expected, phase)
+
+    def test_nothing_is_drawn_when_the_setting_is_off(self) -> None:
+        scene = make_scene(show_tolerance_areas=False)
+        for phase in ("fixation", "stimulus", "blank"):
+            scene._phase = phase
+            self.assertEqual(self._circles(scene), [], phase)
 
 
 if __name__ == "__main__":

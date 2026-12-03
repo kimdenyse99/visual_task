@@ -211,7 +211,8 @@ class StoredConfig(BaseModel):
 
     show_gaze_trace: bool = False
     gaze_trace_duration_ms: NonNegativeInt = 500
-    # Outline the tolerance areas on screen (setup aid; no effect on scoring).
+    # Outline all three tolerance areas (fixation, left, right) on screen
+    # in every phase of the trial (setup aid; no effect on scoring).
     show_tolerance_areas: bool = False
 
     levels: dict[LevelID, LevelConfig]
