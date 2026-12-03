@@ -389,6 +389,20 @@ class FixationTests(unittest.TestCase):
         self.assertEqual(scene._result.result, ResultEnum.PENDING)
 
 
+class ToleranceAreaEventTests(unittest.TestCase):
+    def test_fixation_event_carries_the_acceptance_area(self) -> None:
+        scene = make_scene()
+        scene._result_widget = Mock()
+        scene._control_buttons = Group()
+        scene._on_trial_start()
+        scene.draw(Surface((1920, 1080)))
+        metadata = scene._mxbiflow.stimulus_event.call_args.kwargs["metadata"]
+        self.assertEqual(
+            metadata["tolerance_area"],
+            {"radius": scene._config.fixation_acceptance_distance_px, "unit": "px"},
+        )
+
+
 class AcceptanceAreaOutlineTests(unittest.TestCase):
     def _draw(self, scene: Any) -> list[Any]:
         scene._result_widget = Mock()
