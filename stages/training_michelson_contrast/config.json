@@ -7,7 +7,7 @@
     "pixels_per_cm": 46,
     "background_color": [127, 127, 127],
 
-    "fixation_dwell_ms": 100,
+    "fixation_dwell_ms": 50,
     "dwell_grace_enabled": false,
     "dwell_grace_ms": 150,
     "show_gaze_trace": false,
@@ -21,8 +21,8 @@
     "fixation_delay_min_ms": 0,
     "fixation_delay_max_ms": 0,
 
-    "fixation_tolerance_cm": 1.8,
-    "stimulus_tolerance_cm": 1.8,
+    "fixation_tolerance_cm": 1.5,
+    "stimulus_tolerance_cm": 1.0,
 
     "position_distance_x_cm": 1.5,
     "position_distance_y_cm": 3,
