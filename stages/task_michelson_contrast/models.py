@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import Literal, Self
 
 from mxbiflow.models.animal import AnimalBaseInfo
@@ -51,7 +52,6 @@ type StimulusSide = Literal["left", "right"]
 #   broke_fixation  gaze left the fixation point during the delay
 #   withheld        0% contrast, gaze stayed off both sides (rewarded)
 #   false_alarm     0% contrast, gaze went to a side
-#   blinked         the eye signal was lost while the Gabor was shown
 type Response = Literal[
     "in_window",
     "early",
@@ -62,7 +62,6 @@ type Response = Literal[
     "broke_fixation",
     "withheld",
     "false_alarm",
-    "blinked",
 ]
 
 
@@ -86,15 +85,14 @@ class Result(BaseModel):
     fixation_latency_ms: float | None = Field(default=None, ge=0)
     # Randomized gap between fixation and the Gabor appearing.
     fixation_delay_ms: int | None = Field(default=None, ge=0)
-    # Gabor onset -> gaze dwell on a side completed.
+    # Gabor onset -> gaze first scored in a side window.
     response_latency_ms: float | None = Field(default=None, ge=0)
 
     # GIF flashed with the reward, if one was given.
     reward_asset: str | None = None
 
     # True when losing the eye signal (a blink) ended the trial: the eye
-    # still missing when the Gabor was due (response "broke_fixation") or
-    # a blink with the Gabor shown ("blinked").
+    # still missing when the Gabor was due (response "broke_fixation").
     ended_by_blink: bool = False
 
     trial_reward_count: int = 0
@@ -121,7 +119,6 @@ class Result(BaseModel):
             self.result is ResultEnum.CANCELLED
             or self.is_zero_contrast
             or self.is_fixation_failure
-            or self.response == "blinked"
         )
 
 
@@ -161,8 +158,7 @@ class StoredConfig(BaseModel):
     # it (through the delay and while the Gabor is shown).
     keep_fixation_point_after_fixation: bool = True
 
-    # Reward time window, from Gabor onset to the moment the gaze dwell on
-    # it completes. Earlier (anticipation) or later is not correct.
+    # Reward time window, from Gabor onset to the first gaze in the side window.
     response_window_min_ms: NonNegativeInt = 0
     response_window_max_ms: PositiveInt = 500
     # How long the Gabor stays up when gaze reaches neither side; then the
@@ -202,8 +198,9 @@ class StoredConfig(BaseModel):
     position_distance_x_cm: float = Field(default=1.5, ge=0)
     position_distance_y_cm: float = Field(default=3.0, ge=0)
 
-    # Gaze must stay inside a tolerance area this long to count.
-    min_touch_duration_ms: NonNegativeInt = 100
+    # Gaze must stay inside the initial fixation window this long to count.
+    # (The Gabor's side windows score on first entry, with no dwell.)
+    fixation_dwell_ms: NonNegativeInt = 100
     # Dwell grace: when enabled, gaze may leave a tolerance area for up to
     # dwell_grace_ms without resetting the dwell, or (during the delay)
     # without breaking fixation. When disabled, leaving resets / breaks it
@@ -215,7 +212,8 @@ class StoredConfig(BaseModel):
 
     show_gaze_trace: bool = False
     gaze_trace_duration_ms: NonNegativeInt = 500
-    # Outline the tolerance areas on screen (setup aid; no effect on scoring).
+    # Outline all three tolerance areas (fixation, left, right) on screen
+    # in every phase of the trial (setup aid; no effect on scoring).
     show_tolerance_areas: bool = False
 
     levels: dict[LevelID, LevelConfig]
@@ -235,6 +233,18 @@ class StoredConfig(BaseModel):
         if missing:
             raise ValueError(f"reward GIFs not found in {GIF_STIMULUS_DIR}: {missing}")
         return names
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_renamed_settings(cls, data: object) -> object:
+        # Unknown keys are otherwise ignored silently, which would quietly
+        # fall back to the default dwell.
+        if _has_key(data, "min_touch_duration_ms"):
+            raise ValueError(
+                "min_touch_duration_ms was renamed fixation_dwell_ms; "
+                "rename it in config.json"
+            )
+        return data
 
     @model_validator(mode="after")
     def validate_cross_fields(self) -> Self:
@@ -263,6 +273,10 @@ class StoredConfig(BaseModel):
                 "cycles/cm, the most this display (pixels_per_cm) can draw"
             )
         return self
+
+
+def _has_key(data: object, key: str) -> bool:
+    return isinstance(data, Mapping) and key in data
 
 
 class StoredConfigs(RootModel[dict[AnimalName, StoredConfig]]):

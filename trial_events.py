@@ -59,6 +59,8 @@ def _write_trial_event(
     trial_id: int,
     event_name: str,
     target_center: tuple[int, int] | None,
+    *,
+    timestamp_ns: int | None = None,
 ) -> Path:
     # One shared file per event type per session/stage (NOT per trial):
     # the filename deliberately excludes trial_id, so DataLogger's own
@@ -79,7 +81,7 @@ def _write_trial_event(
         {
             "trial_id": trial_id,
             "event": event_name,
-            "timestamp_ns": time_ns(),
+            "timestamp_ns": time_ns() if timestamp_ns is None else timestamp_ns,
             "target_x": target_center[0] if target_center is not None else "",
             "target_y": target_center[1] if target_center is not None else "",
         }
@@ -119,12 +121,15 @@ def write_target_shown_event(
     stage_name: str,
     trial_id: int,
     target_center: tuple[int, int],
+    *,
+    timestamp_ns: int | None = None,
 ) -> Path:
     """Write a one-trial sidecar CSV file recording the moment this call is
     made as "the target stimulus was just shown on screen." Call this at
     the exact point a stage adds the target sprite to the screen (e.g.
     right where visual_stability_training's _show_visual_stimulus() does
     self._sprites.add([self._correct_target])) - not earlier, not later.
+    A stage that waits for presentation can pass the actual display-flip timestamp.
 
     Unlike write_gaze_correct_event, this event does not depend on any
     gaze judgment at all, which is exactly why it's the right event to use
@@ -139,5 +144,6 @@ def write_target_shown_event(
     troubleshooting (see gaze_input.py's own logging for the pattern).
     """
     return _write_trial_event(
-        mxbiflow, animal, stage_name, trial_id, "target_shown", target_center
+        mxbiflow, animal, stage_name, trial_id, "target_shown", target_center,
+        timestamp_ns=timestamp_ns,
     )

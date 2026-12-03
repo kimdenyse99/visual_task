@@ -19,10 +19,12 @@ from stages.visual_3pt_calibration import Visual3ptCalibration
 from stages.visual_3pt_calibration_v2 import Visual3ptCalibrationV2
 from stages.visual_stability_training import VisualStabilityTraining
 from stages.task_michelson_contrast import TaskMichelsonContrast
+from stages.training_michelson_contrast import TrainingMichelsonContrast
 from stages.visual_tracing import VisualTracing
 
 #Game code
 STAGE_POST_PROCESSORS: dict[str, StagePostProcessor] = {}
+FRAMES_PER_SECOND = 60
 
 
 def main() -> None:
@@ -39,6 +41,7 @@ def main() -> None:
             Visual3ptCalibrationV2,
             VisualTracing,
             TaskMichelsonContrast,
+            TrainingMichelsonContrast,
         ]
     )
 
@@ -48,7 +51,9 @@ def main() -> None:
         if not run_wizard(scene_manager):
             return
 
-        init_gameloop(scene_manager, 30).play()
+        # 60 frames per second: gaze is checked once per frame, so at 30 a
+        # completed dwell could wait up to 33 ms before the screen changed.
+        init_gameloop(scene_manager, FRAMES_PER_SECOND).play()
 
         session = get_mxbiflow().session
 
