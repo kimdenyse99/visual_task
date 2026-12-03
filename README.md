@@ -16,6 +16,7 @@ Registered in `main.py` and run in this order by `mxbiflow`'s scene manager:
 | `visual_3pt_calibration_v2` | `Visual3ptCalibrationV2` | Fixation point at one of three positions; gaze dwelling within a configurable radius of it gives an immediate reward while a random marmoset GIF plays in its place. No gaze within `fixation_timeout_ms` (default 5 s) is a timeout. |
 | `visual_tracing` | `VisualTracing` | Fixation → a circular target placed at a random position in the right half of the screen. |
 | `task_michelson_contrast` | `TaskMichelsonContrast` | Hold initial fixation for the configured dwell (100 ms by default), then show a left or right Gabor at the level's configured contrast. Gaze in the correct response window at onset or during the configured reward window earns a reward immediately. Gaze on the wrong side ends the trial. Missing gaze during the response leaves the stimulus up until the deadline. |
+| `training_michelson_contrast` | `TrainingMichelsonContrast` | Training version of `task_michelson_contrast`: same flow and settings, but gaze reaching the Gabor at any point while it is on screen is rewarded. Looking at the wrong side is counted ("Error") but doesn't end the trial, so the animal can still go to the Gabor. |
 
 Each stage has its own `config.json` (per-animal levels, timings, sizes,
 reward durations, level-up thresholds) and `models.py` (Pydantic config and
