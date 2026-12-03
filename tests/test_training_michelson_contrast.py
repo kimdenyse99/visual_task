@@ -393,5 +393,36 @@ class ToleranceAreaOutlineTests(unittest.TestCase):
             self.assertEqual(self._circles(scene), [], phase)
 
 
+
+class ToleranceAreaEventTests(unittest.TestCase):
+    """Same MX Eye tolerance-area metadata as task_michelson_contrast."""
+
+    def _metadata(self, scene: Any, stimulus_id: str) -> dict[str, Any]:
+        scene._result_widget = Mock()
+        scene.draw(Surface((1920, 1080)))
+        calls = [
+            c for c in scene._mxbiflow.stimulus_event.call_args_list
+            if c.args[1] == stimulus_id
+        ]
+        return calls[-1].kwargs["metadata"]
+
+    def test_fixation_and_gabor_events_carry_their_areas(self) -> None:
+        scene = make_scene("right")
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+        target = self._metadata(scene, "target")
+        radius = scene._config.stimulus_tolerance_distance_px
+        self.assertEqual(
+            target["tolerance_area"],
+            [
+                {"radius": radius, "unit": "px", "position": list(scene._positions[s])}
+                for s in ("left", "right")
+            ],
+        )
+        self.assertEqual(
+            self._metadata(scene, "fixation")["tolerance_area"],
+            {"radius": scene._config.fixation_tolerance_distance_px, "unit": "px"},
+        )
+
 if __name__ == "__main__":
     unittest.main()
