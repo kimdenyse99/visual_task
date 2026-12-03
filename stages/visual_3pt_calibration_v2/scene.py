@@ -467,6 +467,12 @@ class Visual3ptCalibrationV2(Scene):
         self._stimulus_events.present(
             self._sprites, self._fixation_point, self._target,
             self._target_asset_name,
+            fixation_metadata={
+                "tolerance_area": {
+                    "radius": self._config.fixation_acceptance_distance_px,
+                    "unit": "px",
+                }
+            },
         )
         if self._config.show_fixation_acceptance_area and self._phase == "fixation":
             self._draw_acceptance_area(screen)

@@ -164,14 +164,20 @@ class StageNameTests(unittest.TestCase):
 
 
 class ConfigFileTests(unittest.TestCase):
-    def test_default_config_has_requested_values(self) -> None:
+    def test_shipped_config_is_valid_and_complete(self) -> None:
+        # Values are tuned on the rig, so only check that the file loads and
+        # sets these explicitly rather than relying on code defaults.
         data = json.loads(CONFIG_PATH.read_text())
-        stored = StoredConfigs.model_validate(data).root["default"]
-        self.assertEqual(stored.dwell_grace_ms, 150)
-        self.assertTrue(stored.dwell_grace_enabled)
-        self.assertEqual(stored.post_reward_stimulus_duration_ms, 1500)
-        self.assertEqual(stored.inter_trial_duration_ms, 1500)
-        self.assertEqual(stored.fixation_timeout_ms, 5000)
+        StoredConfigs.model_validate(data)
+        for key in (
+            "dwell_grace_enabled",
+            "dwell_grace_ms",
+            "post_reward_stimulus_duration_ms",
+            "inter_trial_duration_ms",
+            "fixation_timeout_ms",
+            "reward_duration_ms",
+        ):
+            self.assertIn(key, data["default"])
 
     def test_default_config_has_four_levels_with_per_level_radius(self) -> None:
         data = json.loads(CONFIG_PATH.read_text())["default"]
@@ -381,6 +387,20 @@ class FixationTests(unittest.TestCase):
             clock.advance_ms(1000)
             scene._check_all_trackers()
         self.assertEqual(scene._result.result, ResultEnum.PENDING)
+
+
+class ToleranceAreaEventTests(unittest.TestCase):
+    def test_fixation_event_carries_the_acceptance_area(self) -> None:
+        scene = make_scene()
+        scene._result_widget = Mock()
+        scene._control_buttons = Group()
+        scene._on_trial_start()
+        scene.draw(Surface((1920, 1080)))
+        metadata = scene._mxbiflow.stimulus_event.call_args.kwargs["metadata"]
+        self.assertEqual(
+            metadata["tolerance_area"],
+            {"radius": scene._config.fixation_acceptance_distance_px, "unit": "px"},
+        )
 
 
 class AcceptanceAreaOutlineTests(unittest.TestCase):

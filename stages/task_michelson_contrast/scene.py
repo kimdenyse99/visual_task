@@ -499,6 +499,7 @@ class TaskMichelsonContrast(Scene):
                 self._fixation_point,
                 self._reward_gif,
                 self._reward_asset_name,
+                fixation_metadata=self._fixation_event_metadata(),
             )
         else:
             self._stimulus_events.present(
@@ -511,7 +512,18 @@ class TaskMichelsonContrast(Scene):
                     "orientation_deg": self._orientation_deg,
                     "spatial_frequency_cpcm": self._config.stored.spatial_frequency_cpcm,
                     "side": self._stimulus_side,
+                    # Both side areas: either can complete a gaze dwell
+                    # while the Gabor is shown.
+                    "tolerance_area": [
+                        {
+                            "radius": self._area_radius_px(side),
+                            "unit": "px",
+                            "position": list(self._positions[side]),
+                        }
+                        for side in ("left", "right")
+                    ],
                 },
+                fixation_metadata=self._fixation_event_metadata(),
             )
         if self._config.stored.show_tolerance_areas:
             self._draw_tolerance_areas(screen)
@@ -791,6 +803,13 @@ class TaskMichelsonContrast(Scene):
             f"Reward {reward} | "
             f"Cancelled {counts[ResultEnum.CANCELLED]}"
         )
+
+    def _fixation_event_metadata(self) -> dict[str, object]:
+        """The fixation tolerance area, used in the fixation and delay
+        phases, for the fixation point's MX Eye events."""
+        return {
+            "tolerance_area": {"radius": self._area_radius_px("center"), "unit": "px"}
+        }
 
     def _draw_tolerance_areas(self, screen: SurfaceType) -> None:
         areas: list[str] = []
