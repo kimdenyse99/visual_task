@@ -781,12 +781,9 @@ class TaskMichelsonContrast(Scene):
         )
 
     def _draw_tolerance_areas(self, screen: SurfaceType) -> None:
-        areas: list[str] = []
-        if self._phase in ("fixation", "delay"):
-            areas.append("center")
-        elif self._phase == "stimulus":
-            areas += ["left", "right"]
-        for area in areas:
+        """Outline all three tolerance areas (fixation, left, right) in
+        every phase, so their sizes and any overlap are always visible."""
+        for area in ("center", "left", "right"):
             draw_circle(
                 screen,
                 self._tolerance_area_color,

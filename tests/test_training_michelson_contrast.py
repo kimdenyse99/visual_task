@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from mxbiflow.driver.eyetracker.eyetracker import EyeSample
 from mxbiflow.models.animal import AnimalBaseInfo
 from pydantic import ValidationError
+from pygame import Surface
 from pygame.sprite import Group
 
 from gaze_input import GazeDwellDriver
@@ -365,6 +366,31 @@ class CountingTests(unittest.TestCase):
         scene._load_trials = Mock(return_value=trials)
         scene._save_trials = Mock()
         self.assertTrue(scene._settlement())
+
+
+class ToleranceAreaOutlineTests(unittest.TestCase):
+    def _circles(self, scene: Any) -> list[Any]:
+        scene._result_widget = Mock()
+        with patch(f"{SCENE}.draw_circle") as circle:
+            scene.draw(Surface((1920, 1080)))
+        return circle.call_args_list
+
+    def test_all_three_areas_are_shown_in_every_phase(self) -> None:
+        scene = make_scene(show_tolerance_areas=True)
+        expected = {
+            (scene._positions[area], round(scene._area_radius_px(area)))
+            for area in ("center", "left", "right")
+        }
+        for phase in ("fixation", "delay", "stimulus", "reward", "blank"):
+            scene._phase = phase
+            drawn = {(c.args[2], c.args[3]) for c in self._circles(scene)}
+            self.assertEqual(drawn, expected, phase)
+
+    def test_nothing_is_drawn_when_the_setting_is_off(self) -> None:
+        scene = make_scene(show_tolerance_areas=False)
+        for phase in ("fixation", "stimulus", "blank"):
+            scene._phase = phase
+            self.assertEqual(self._circles(scene), [], phase)
 
 
 if __name__ == "__main__":
