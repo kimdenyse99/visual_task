@@ -12,7 +12,7 @@
     "dwell_grace_ms": 150,
     "show_gaze_trace": false,
     "gaze_trace_duration_ms": 500,
-    "show_tolerance_areas": false,
+    "show_tolerance_areas": true,
 
     "fixation_point_radius_cm": 0.3,
     "fixation_point_inner_radius_ratio": 0.4,
@@ -22,7 +22,7 @@
     "fixation_delay_max_ms": 0,
 
     "fixation_tolerance_cm": 1.5,
-    "stimulus_tolerance_cm": 1.0,
+    "stimulus_tolerance_cm": 0.6,
 
     "position_distance_x_cm": 1.5,
     "position_distance_y_cm": 3,
