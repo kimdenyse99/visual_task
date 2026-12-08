@@ -53,21 +53,6 @@
           { "contrast_percent": 25, "weight": 1 },
           { "contrast_percent": 50, "weight": 2 }
         ]
-      },
-      "3": {
-        "contrasts": [
-          { "contrast_percent": 0, "weight": 1 },
-          { "contrast_percent": 6.25, "weight": 1 }
-        ]
-      },
-      "4": {
-        "contrasts": [
-          { "contrast_percent": 0, "weight": 1 },
-          { "contrast_percent": 6.25, "weight": 1 },
-          { "contrast_percent": 12.5, "weight": 1 },
-          { "contrast_percent": 25, "weight": 1 },
-          { "contrast_percent": 50, "weight": 1 }
-        ]
       }
     }
   }
