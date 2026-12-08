@@ -376,10 +376,7 @@ class TrainingMichelsonContrast(Scene):
         for name in stored.reward_gifs:
             load_gif_frames(GIF_STIMULUS_DIR / name, size_px)
         self._reward_asset_name = choice(stored.reward_gifs)
-        reward_center = (
-            self._positions["center"] if self._contrast_percent == 0
-            else self._positions[self._stimulus_side]
-        )
+        reward_center = self._positions[self._stimulus_side]
         self._reward_gif = AnimatedGifSprite(
             GIF_STIMULUS_DIR / self._reward_asset_name, size_px, reward_center
         )
@@ -660,10 +657,7 @@ class TrainingMichelsonContrast(Scene):
         """The response deadline passed without an entry."""
         if self._phase != "stimulus":
             return
-        if self._contrast_percent == 0:
-            self._resolve(ResultEnum.CORRECT, "withheld")
-        else:
-            self._resolve(ResultEnum.TIMEOUT, "no_response")
+        self._resolve(ResultEnum.TIMEOUT, "no_response")
 
     def _resolve(self, result: ResultEnum, response: Response) -> None:
         if self._result.result != ResultEnum.PENDING:
@@ -932,11 +926,6 @@ class TrainingMichelsonContrast(Scene):
             for side in sorted(entered):
                 self._log_gaze_event("window_entered", window=side)
         if not entered:
-            return
-
-        if self._contrast_percent == 0:
-            self._result.response_latency_ms = latency_ms
-            self._resolve(ResultEnum.INCORRECT, "false_alarm")
             return
         if self._stimulus_side in entered:
             self._result.response_latency_ms = latency_ms

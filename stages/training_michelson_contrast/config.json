@@ -12,7 +12,7 @@
     "dwell_grace_ms": 150,
     "show_gaze_trace": false,
     "gaze_trace_duration_ms": 500,
-    "show_tolerance_areas": true,
+    "show_tolerance_areas": false,
 
     "fixation_point_radius_cm": 0.3,
     "fixation_point_inner_radius_ratio": 0.4,
@@ -48,6 +48,8 @@
       "2": {
         "contrasts": [
           { "contrast_percent": 0, "weight": 1 },
+          { "contrast_percent": 6.25, "weight": 1 },
+          { "contrast_percent": 12.5, "weight": 1 },
           { "contrast_percent": 25, "weight": 1 },
           { "contrast_percent": 50, "weight": 2 }
         ]
@@ -55,9 +57,7 @@
       "3": {
         "contrasts": [
           { "contrast_percent": 0, "weight": 1 },
-          { "contrast_percent": 12.5, "weight": 1 },
-          { "contrast_percent": 25, "weight": 1 },
-          { "contrast_percent": 50, "weight": 1 }
+          { "contrast_percent": 6.25, "weight": 1 }
         ]
       },
       "4": {
