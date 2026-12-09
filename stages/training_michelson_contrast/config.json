@@ -27,7 +27,7 @@
     "position_distance_x_cm": 1.5,
     "position_distance_y_cm": 3,
 
-    "stimulus_duration_ms": 2000,
+    "stimulus_duration_ms": 500,
 
     "target_size_cm": 2,
     "spatial_frequency_cpcm": 2,
