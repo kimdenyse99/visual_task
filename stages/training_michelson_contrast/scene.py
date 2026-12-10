@@ -11,8 +11,10 @@ the scoring while the Gabor is shown differs:
   the animal can still go to the Gabor and be rewarded. Such a trial counts
   under both "Error" and "Correct".
 * Gaze reaching neither before the Gabor's time runs out is a TIMEOUT.
-* 0% contrast trials keep the task's rules: gaze kept off both sides is
-  rewarded, a look at either side is INCORRECT (false_alarm).
+* 0% contrast trials are scored exactly like visible ones: gaze reaching the
+  (invisible) Gabor's side is rewarded, the other side is counted, and no
+  look is a TIMEOUT. They are still counted separately on screen ("0%") and
+  left out of the level-up rate.
 """
 
 import math

@@ -205,7 +205,9 @@ class StageTests(unittest.TestCase):
     def test_shipped_config_is_valid_without_a_reward_window(self) -> None:
         data = json.loads(CONFIG_PATH.read_text())
         stored = StoredConfigs.model_validate(data).root["default"]
-        self.assertEqual(list(stored.levels), [1, 2, 3, 4])
+        # Levels are tuned on the rig; the model already checks they are
+        # numbered 1..n, so only require at least one.
+        self.assertGreaterEqual(len(stored.levels), 1)
         self.assertNotIn("response_window_min_ms", data["default"])
         self.assertNotIn("response_window_max_ms", data["default"])
         self.assertIn("stimulus_duration_ms", data["default"])
@@ -309,24 +311,51 @@ class GaborScoringTests(unittest.TestCase):
 
 
 class ZeroContrastTests(unittest.TestCase):
-    """0% trials keep task_michelson_contrast's rules."""
+    """0% trials are scored like visible ones (the Gabor is just invisible)."""
 
-    def test_looking_at_a_side_is_a_false_alarm(self) -> None:
+    def test_gaze_on_the_gabors_side_is_rewarded(self) -> None:
+        scene = make_scene("left", contrast=0)
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+            look(scene, clock, "left", after_ms=300)
+        self.assertEqual(scene._result.result, ResultEnum.CORRECT)
+        self.assertEqual(scene._result.response, "reached_gabor")
+        scene._rewarder.give_reward.assert_called_once()
+        # The reward GIF appears where the (invisible) Gabor was.
+        self.assertEqual(scene._reward_gif.rect.center, scene._positions["left"])
+
+    def test_gaze_on_the_other_side_is_counted_and_trial_goes_on(self) -> None:
         scene = make_scene("left", contrast=0)
         with Clock() as clock:
             start_stimulus_phase(scene, clock)
             look(scene, clock, "right", after_ms=300)
-        self.assertEqual(scene._result.result, ResultEnum.INCORRECT)
-        self.assertEqual(scene._result.response, "false_alarm")
+        self.assertEqual(scene._result.result, ResultEnum.PENDING)
+        self.assertEqual(scene._result.wrong_side_entries, 1)
+        scene._rewarder.give_reward.assert_not_called()
 
-    def test_looking_at_neither_side_is_rewarded(self) -> None:
+    def test_no_look_is_a_timeout(self) -> None:
         scene = make_scene("left", contrast=0)
         with Clock() as clock:
             start_stimulus_phase(scene, clock)
         scene._on_stimulus_ended()
-        self.assertEqual(scene._result.result, ResultEnum.CORRECT)
-        self.assertEqual(scene._result.response, "withheld")
-        scene._rewarder.give_reward.assert_called_once()
+        self.assertEqual(scene._result.result, ResultEnum.TIMEOUT)
+        self.assertEqual(scene._result.response, "no_response")
+        scene._rewarder.give_reward.assert_not_called()
+
+    def test_zero_contrast_trials_are_still_counted_separately(self) -> None:
+        scene = make_scene()
+        trials = TrialResults(
+            root={
+                1: make_result(trial_id=1, result=ResultEnum.CORRECT, contrast=50),
+                2: make_result(trial_id=2, result=ResultEnum.CORRECT, contrast=0),
+                3: make_result(trial_id=3, result=ResultEnum.TIMEOUT, contrast=0),
+            }
+        )
+        scene._load_trials = Mock(return_value=trials)
+        summary = scene._result_summary()
+        self.assertIn("Correct 1", summary)
+        self.assertIn("Timeout 0", summary)
+        self.assertIn("0% 1/2", summary)
 
 
 class CountingTests(unittest.TestCase):
