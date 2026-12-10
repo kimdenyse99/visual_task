@@ -339,7 +339,7 @@ class TaskMichelsonContrast(Scene):
         the upper two mirror them above the fixation point (larger pygame
         x is higher on the rotated screen)."""
         screen_size = config.screen_size
-        center = (screen_size.width * 3 // 4, screen_size.height // 2)
+        center = (screen_size.width * 2.8 // 4, screen_size.height // 2)
         offset_x_px = round(config.cm_to_px(config.stored.position_distance_x_cm))
         offset_y_px = round(config.cm_to_px(config.stored.position_distance_y_cm))
         return {
