@@ -2,7 +2,7 @@
   "default": {
     "inter_trial_duration_ms": 500,
     "reward_duration_ms": 500,
-    "miss_reward_duration_ms": 150,
+    "miss_reward_duration_ms": 250,
     "feedback_gif_duration_ms": 500,
     "reward_gifs": ["m001.gif", "m006.gif", "m007.gif", "m009.gif"],
     "border_width": 40,
@@ -23,10 +23,10 @@
     "fixation_delay_min_ms": 0,
     "fixation_delay_max_ms": 0,
 
-    "fixation_tolerance_cm": 1.5,
+    "fixation_tolerance_cm": 1.4,
     "stimulus_tolerance_cm": 0.6,
 
-    "position_distance_x_cm": 1.5,
+    "position_distance_x_cm": 1.4,
     "position_distance_y_cm": 3,
 
     "stimulus_duration_ms": 500,
@@ -43,32 +43,11 @@
     "levels": {
       "1": {
         "contrasts": [
-          { "contrast_percent": 50, "weight": 1 },
-          { "contrast_percent": 100, "weight": 1 }
-        ]
-      },
-      "2": {
-        "contrasts": [
-          { "contrast_percent": 0, "weight": 1 },
-          { "contrast_percent": 25, "weight": 1 },
-          { "contrast_percent": 50, "weight": 2 }
-        ]
-      },
-      "3": {
-        "contrasts": [
-          { "contrast_percent": 0, "weight": 1 },
-          { "contrast_percent": 12.5, "weight": 1 },
-          { "contrast_percent": 25, "weight": 1 },
-          { "contrast_percent": 50, "weight": 1 }
-        ]
-      },
-      "4": {
-        "contrasts": [
           { "contrast_percent": 0, "weight": 1 },
           { "contrast_percent": 6.25, "weight": 1 },
-          { "contrast_percent": 12.5, "weight": 1 },
-          { "contrast_percent": 25, "weight": 1 },
-          { "contrast_percent": 50, "weight": 1 }
+	  { "contrast_percent": 12.5, "weight": 1 },
+	  { "contrast_percent": 25, "weight": 1 },
+	  { "contrast_percent": 50, "weight": 2 }
         ]
       }
     }
