@@ -41,20 +41,28 @@ PATH = path(__file__)
 LEVEL_TABLE = load_level_table(PATH)
 
 type RGBColor = tuple[int, int, int]
-type StimulusSide = Literal["left", "right"]
+# Gabor locations, named by where they appear on the physical (rotated)
+# screen: the corners of a rectangle centred on the fixation point.
+type StimulusSide = Literal["lower_left", "lower_right", "upper_left", "upper_right"]
+STIMULUS_LOCATIONS: tuple[StimulusSide, ...] = (
+    "lower_left",
+    "lower_right",
+    "upper_left",
+    "upper_right",
+)
 
 # How a trial ended. The response window is the time the Gabor is on
 # screen (stimulus_duration_ms); at 0% nothing is drawn but the same window
 # runs from the scheduled onset.
 #   Contrast > 0 (first entry into a side window decides):
 #     hit                gaze entered the Gabor's window (full reward + GIF)
-#     wrong              gaze entered the other window (no reward)
+#     wrong              gaze entered another location's window (no reward)
 #     miss               gaze stayed in the fixation window for the whole
 #                        response window (small reward, no GIF)
 #   0% contrast:
 #     correct_rejection  gaze stayed in the fixation window for the whole
 #                        response window (full reward + GIF at fixation)
-#     false_alarm        gaze entered either side window (no reward)
+#     false_alarm        gaze entered any location's window (no reward)
 #   Either:
 #     timeout            gaze neither entered a side window nor stayed in
 #                        the fixation window for the whole window
@@ -173,6 +181,11 @@ class StoredConfig(BaseModel):
     feedback_gif_duration_ms: PositiveInt = 500
     # Reward GIFs (files in assets/visual_stimulus/gifs_stimulus), one
     # picked at random per reward and shown in the Gabor's place.
+    # Which locations a Gabor can appear at (picked at random per trial).
+    # Only these locations have response windows.
+    stimulus_locations: list[StimulusSide] = Field(
+        default_factory=lambda: list(STIMULUS_LOCATIONS), min_length=1
+    )
     reward_gifs: list[str] = Field(
         default_factory=lambda: ["m001.gif", "m006.gif", "m007.gif", "m009.gif"],
         min_length=1,
@@ -221,10 +234,11 @@ class StoredConfig(BaseModel):
     fixation_point_radius_cm: float = Field(default=0.5, gt=0)
     fixation_point_inner_radius_ratio: float = Field(default=0.40, gt=0, lt=1)
 
-    # Offsets (cm) of the left and right Gabor positions from the fixation
-    # point, as in visual_3pt_calibration_v2. The screen is rotated 90
-    # degrees counter-clockwise: x is vertical on the physical screen, y
-    # is horizontal.
+    # The Gabor locations are the corners of a rectangle centred on the
+    # fixation point: position_distance_x_cm above / below it and
+    # position_distance_y_cm left / right of it. The screen is rotated 90
+    # degrees counter-clockwise: pygame x is vertical on the physical screen
+    # (larger = higher), y is horizontal.
     position_distance_x_cm: float = Field(default=1.5, ge=0)
     position_distance_y_cm: float = Field(default=3.0, ge=0)
 
@@ -255,6 +269,13 @@ class StoredConfig(BaseModel):
     ) -> dict[LevelID, LevelConfig]:
         validate_level_ids(levels)
         return levels
+
+    @field_validator("stimulus_locations")
+    @classmethod
+    def validate_stimulus_locations(cls, locations: list[StimulusSide]) -> list[StimulusSide]:
+        if len(set(locations)) != len(locations):
+            raise ValueError("stimulus_locations lists a location more than once")
+        return locations
 
     @field_validator("reward_gifs")
     @classmethod

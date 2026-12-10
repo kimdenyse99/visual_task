@@ -5,14 +5,17 @@
    no reward, not a timeout) and the next trial starts.
 2. Delay (fixation_delay_*): losing fixation here aborts the trial
    (broke_fixation). The fixation point stays visible from here on.
-3. Response window (stimulus_duration_ms, from the onset): a Gabor on the
-   left or right, or nothing at 0% contrast (the window still runs).
-   * Contrast > 0: the first entry into a side window decides - the
-     Gabor's side is a hit (full reward + GIF there), the other side is
-     wrong (no reward). With no entry, fixation held for the whole window
+3. Response window (stimulus_duration_ms, from the onset): a Gabor at one
+   of the stimulus_locations (up to four: the corners of a rectangle
+   centred on the fixation point), or nothing at 0% contrast (the window
+   still runs).
+   * Contrast > 0: the first entry into a location's window decides - the
+     Gabor's location is a hit (full reward + GIF there), any other
+     location is wrong (no reward). With no entry, fixation held for the whole window
      is a miss (small reward), anything else a timeout.
    * 0%: fixation held for the whole window is a correct rejection (full
-     reward + GIF at the fixation point); a side entry is a false alarm;
+     reward + GIF at the fixation point); entering any location's window
+     is a false alarm;
      anything else a timeout.
    "Held" means gaze stayed in the fixation window throughout; losing the
    eye signal counts as leaving it (dwell_grace_ms tolerates short exits
@@ -91,7 +94,7 @@ if TYPE_CHECKING:
     from pygame.surface import Surface as SurfaceType
 
 type Phase = Literal["blank", "fixation", "delay", "stimulus", "reward"]
-type Window = Literal["fixation", "left", "right"]
+type Window = Literal["fixation", "lower_left", "lower_right", "upper_left", "upper_right"]
 
 
 class _CancellableTask(Protocol):
@@ -126,7 +129,7 @@ class FixationPoint(Sprite):
 _pending_touch_positions: dict[int, tuple[int, int]] | None = None
 
 # Area layouts already warned about, so the warning shows once per run.
-_overlap_warnings_shown: set[tuple[float, float, float]] = set()
+_overlap_warnings_shown: set[str] = set()
 
 
 class TaskMichelsonContrast(Scene):
@@ -330,16 +333,21 @@ class TaskMichelsonContrast(Scene):
 
     @staticmethod
     def _stimulus_positions(config: Config) -> dict[str, tuple[int, int]]:
-        """Fixation ("center") and the two Gabor positions, in pygame
-        pixels. Same geometry as visual_3pt_calibration_v2's positions."""
+        """Fixation ("center") and the four Gabor locations, in pygame
+        pixels: the corners of a rectangle centred on the fixation point.
+        The lower two are visual_3pt_calibration_v2's left/right positions;
+        the upper two mirror them above the fixation point (larger pygame
+        x is higher on the rotated screen)."""
         screen_size = config.screen_size
         center = (screen_size.width * 3 // 4, screen_size.height // 2)
         offset_x_px = round(config.cm_to_px(config.stored.position_distance_x_cm))
         offset_y_px = round(config.cm_to_px(config.stored.position_distance_y_cm))
         return {
             "center": center,
-            "left": (center[0] - offset_x_px, center[1] - offset_y_px),
-            "right": (center[0] - offset_x_px, center[1] + offset_y_px),
+            "lower_left": (center[0] - offset_x_px, center[1] - offset_y_px),
+            "lower_right": (center[0] - offset_x_px, center[1] + offset_y_px),
+            "upper_left": (center[0] + offset_x_px, center[1] - offset_y_px),
+            "upper_right": (center[0] + offset_x_px, center[1] + offset_y_px),
         }
 
     @staticmethod
@@ -364,8 +372,7 @@ class TaskMichelsonContrast(Scene):
             stored.fixation_point_inner_radius_ratio,
         )
 
-        sides: list[StimulusSide] = ["left", "right"]
-        self._stimulus_side: StimulusSide = choice(sides)
+        self._stimulus_side: StimulusSide = choice(stored.stimulus_locations)
         self._contrast_percent = self._pick_contrast_percent(config)
         self._orientation_deg = round(
             uniform(stored.gabor_orientation_min_deg, stored.gabor_orientation_max_deg),
@@ -401,28 +408,31 @@ class TaskMichelsonContrast(Scene):
 
     @classmethod
     def _warn_if_areas_overlap(cls, config: Config) -> None:
-        """Log a warning (once per layout per run) when the fixation window
-        overlaps a side window: gaze held in the overlap is already inside
-        that side window when the Gabor appears, which scores at once."""
+        """Log a warning (once per layout per run) when tolerance windows
+        overlap: the fixation window with a location's window (gaze held in
+        the overlap scores for that location as soon as the onset), or two
+        locations' windows with each other (one gaze sample enters both)."""
         positions = cls._stimulus_positions(config)
-        fixation_r = config.fixation_tolerance_distance_px
-        stimulus_r = config.stimulus_tolerance_distance_px
-        distance = math.dist(positions["center"], positions["left"])
-        overlap = fixation_r + stimulus_r - distance
-        key = (round(fixation_r, 1), round(stimulus_r, 1), round(distance, 1))
-        if overlap <= 0 or key in _overlap_warnings_shown:
+        locations = config.stored.stimulus_locations
+        radius = {"center": config.fixation_tolerance_distance_px} | {
+            loc: config.stimulus_tolerance_distance_px for loc in locations
+        }
+        names = ["center", *locations]
+        overlaps: list[str] = []
+        for i, a in enumerate(names):
+            for b in names[i + 1 :]:
+                overlap = radius[a] + radius[b] - math.dist(positions[a], positions[b])
+                if overlap > 0:
+                    overlaps.append(f"{a}/{b} by {overlap:.0f} px")
+        key = ", ".join(overlaps)
+        if not overlaps or key in _overlap_warnings_shown:
             return
         _overlap_warnings_shown.add(key)
         logger.warning(
-            "Fixation and stimulus tolerance areas overlap by {:.0f} px "
-            "(fixation radius {:.0f} px + stimulus radius {:.0f} px > {:.0f} px "
-            "apart): gaze in the overlap scores for that side as soon as the "
-            "Gabor appears. Reduce fixation_tolerance_cm / "
-            "stimulus_tolerance_cm or move the positions apart.",
-            overlap,
-            fixation_r,
-            stimulus_r,
-            distance,
+            "Tolerance windows overlap ({}): gaze in an overlap counts for "
+            "both windows. Reduce fixation_tolerance_cm / stimulus_tolerance_cm "
+            "or move the positions apart (position_distance_x_cm / _y_cm).",
+            key,
         )
 
     # endregion stimulus
@@ -551,7 +561,7 @@ class TaskMichelsonContrast(Scene):
                     "orientation_deg": self._orientation_deg,
                     "spatial_frequency_cpcm": self._config.stored.spatial_frequency_cpcm,
                     "side": self._stimulus_side,
-                    # Both side areas: either can complete a gaze dwell
+                    # Every location's window: any of them can be entered
                     # while the Gabor is shown.
                     "tolerance_area": [
                         {
@@ -559,7 +569,7 @@ class TaskMichelsonContrast(Scene):
                             "unit": "px",
                             "position": list(self._positions[side]),
                         }
-                        for side in ("left", "right")
+                        for side in self._config.stored.stimulus_locations
                     ],
                 },
                 fixation_metadata=self._fixation_event_metadata(),
@@ -855,9 +865,9 @@ class TaskMichelsonContrast(Scene):
         }
 
     def _draw_tolerance_areas(self, screen: SurfaceType) -> None:
-        """Outline all three tolerance areas (fixation, left, right) in
+        """Outline every tolerance area (fixation and each location) in
         every phase, so their sizes and any overlap are always visible."""
-        for area in ("center", "left", "right"):
+        for area in ("center", *self._config.stored.stimulus_locations):
             draw_circle(
                 screen,
                 self._tolerance_area_color,
@@ -939,8 +949,11 @@ class TaskMichelsonContrast(Scene):
         self._mxbiflow.gaze_event(kind, time_ns(), position=position, metadata=metadata)
 
     def _side_windows(self, pos: tuple[int, int]) -> set[StimulusSide]:
-        sides: tuple[StimulusSide, ...] = ("left", "right")
-        return {side for side in sides if self._is_in_area(pos, side)}
+        return {
+            side
+            for side in self._config.stored.stimulus_locations
+            if self._is_in_area(pos, side)
+        }
 
     def _log_fixation_window(self, is_inside: bool) -> None:
         if is_inside != self._inside_fixation:

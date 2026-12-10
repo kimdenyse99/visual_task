@@ -28,6 +28,7 @@
 
     "position_distance_x_cm": 1.5,
     "position_distance_y_cm": 3,
+    "stimulus_locations": ["lower_left", "lower_right", "upper_left", "upper_right"],
 
     "stimulus_duration_ms": 500,
 
