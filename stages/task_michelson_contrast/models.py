@@ -109,6 +109,8 @@ class Result(BaseModel):
     stimulus_center: tuple[int, int]
     contrast_percent: float
     orientation_deg: float
+    # Grating phase at the Gabor's centre (0 = bright stripe through it).
+    phase_deg: float = 0.0
     spatial_frequency_cpcm: float
 
     # Fixation point onset -> gaze accepted on it.
@@ -215,14 +217,17 @@ class StoredConfig(BaseModel):
     stimulus_tolerance_cm: float = Field(default=0.5, ge=0)
 
     # Gabor patch: side of its square (the Gaussian window's standard
-    # deviation is a sixth of this), spatial frequency, and the range a
-    # random orientation is drawn from per trial (0 = stripes horizontal
-    # on the rotated physical screen, 90 = vertical).
+    # deviation is a sixth of this), spatial frequency, and the ranges a
+    # random orientation (0 = stripes horizontal on the rotated physical
+    # screen, 90 = vertical) and grating phase (0 = bright stripe through
+    # the centre, 180 = dark stripe) are drawn from, uniformly per trial.
+    # Set min = max for a fixed value.
     target_size_cm: float = Field(default=1.5, gt=0)
     spatial_frequency_cpcm: float = Field(default=4.0, gt=0)
     gabor_orientation_min_deg: float = 0.0
     gabor_orientation_max_deg: float = 180.0
-    gabor_phase_deg: float = 0.0
+    gabor_phase_min_deg: float = 0.0
+    gabor_phase_max_deg: float = 360.0
 
     border_width: int = Field(ge=2)
     level_up_threshold: float = Field(ge=0, le=1)
@@ -297,6 +302,12 @@ class StoredConfig(BaseModel):
                     "time the Gabor is on screen (stimulus_duration_ms); "
                     "remove it from config.json"
                 )
+        if _has_key(data, "gabor_phase_deg"):
+            raise ValueError(
+                "gabor_phase_deg was replaced by gabor_phase_min_deg and "
+                "gabor_phase_max_deg (the phase is now random per trial; set "
+                "both to the same value for a fixed phase)"
+            )
         if _has_key(data, "min_touch_duration_ms"):
             raise ValueError(
                 "min_touch_duration_ms was renamed fixation_dwell_ms; "
@@ -313,6 +324,7 @@ class StoredConfig(BaseModel):
                 self.gabor_orientation_min_deg,
                 self.gabor_orientation_max_deg,
             ),
+            ("gabor_phase", self.gabor_phase_min_deg, self.gabor_phase_max_deg),
         )
         for name, low, high in pairs:
             if high < low:

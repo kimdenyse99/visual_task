@@ -271,6 +271,7 @@ class TaskMichelsonContrast(Scene):
             stimulus_center=self._positions[self._stimulus_side],
             contrast_percent=self._contrast_percent,
             orientation_deg=self._orientation_deg,
+            phase_deg=self._phase_deg,
             spatial_frequency_cpcm=self._config.stored.spatial_frequency_cpcm,
         )
 
@@ -339,7 +340,7 @@ class TaskMichelsonContrast(Scene):
         the upper two mirror them above the fixation point (larger pygame
         x is higher on the rotated screen)."""
         screen_size = config.screen_size
-        center = (screen_size.width * 2.8 // 4, screen_size.height // 2)
+        center = (int(screen_size.width * 2.8 // 4), screen_size.height // 2)
         offset_x_px = round(config.cm_to_px(config.stored.position_distance_x_cm))
         offset_y_px = round(config.cm_to_px(config.stored.position_distance_y_cm))
         return {
@@ -378,6 +379,9 @@ class TaskMichelsonContrast(Scene):
             uniform(stored.gabor_orientation_min_deg, stored.gabor_orientation_max_deg),
             2,
         )
+        self._phase_deg = round(
+            uniform(stored.gabor_phase_min_deg, stored.gabor_phase_max_deg), 2
+        )
         size_px = max(1, round(config.target_size_px))
         self._gabor = GaborSprite(
             self._positions[self._stimulus_side],
@@ -386,7 +390,7 @@ class TaskMichelsonContrast(Scene):
             contrast=self._contrast_percent / 100,
             background=stored.background_color,
             orientation_deg=self._orientation_deg,
-            phase_deg=stored.gabor_phase_deg,
+            phase_deg=self._phase_deg,
         )
 
         # Decode every reward GIF now - only the first trial of a run pays
@@ -559,6 +563,7 @@ class TaskMichelsonContrast(Scene):
                 target_metadata={
                     "contrast_percent": self._contrast_percent,
                     "orientation_deg": self._orientation_deg,
+                    "phase_deg": self._phase_deg,
                     "spatial_frequency_cpcm": self._config.stored.spatial_frequency_cpcm,
                     "side": self._stimulus_side,
                     # Every location's window: any of them can be entered

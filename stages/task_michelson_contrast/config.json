@@ -36,7 +36,8 @@
     "spatial_frequency_cpcm": 4,
     "gabor_orientation_min_deg": 0,
     "gabor_orientation_max_deg": 180,
-    "gabor_phase_deg": 0,
+    "gabor_phase_min_deg": 0,
+    "gabor_phase_max_deg": 360,
 
     "level_up_threshold": 0.8,
     "level_up_trial_count_threshold": 200,

@@ -903,6 +903,50 @@ class ToleranceAreaEventTests(unittest.TestCase):
         self.assertEqual(kinds.count("stimulus_shown"), 2)  # fixation + Gabor
 
 
+class GaborPhaseTests(unittest.TestCase):
+    def test_phase_is_random_within_the_range_and_saved(self) -> None:
+        phases: set[float] = set()
+        for _ in range(20):
+            scene = make_scene(gabor_phase_min_deg=30, gabor_phase_max_deg=120)
+            scene._animal.base_info = make_result().animal
+            self.assertTrue(30 <= scene._phase_deg <= 120)
+            phases.add(scene._phase_deg)
+            scene._result = scene._init_result(scene._animal)
+            self.assertEqual(scene._result.phase_deg, scene._phase_deg)
+        self.assertGreater(len(phases), 1)
+
+    def test_phase_is_used_to_draw_the_gabor(self) -> None:
+        with patch(f"{SCENE}.GaborSprite") as sprite:
+            make_scene(gabor_phase_min_deg=90, gabor_phase_max_deg=90)
+        self.assertEqual(sprite.call_args.kwargs["phase_deg"], 90)
+
+    def test_fixed_phase_when_min_equals_max(self) -> None:
+        scene = make_scene(gabor_phase_min_deg=45, gabor_phase_max_deg=45)
+        self.assertEqual(scene._phase_deg, 45)
+
+    def test_old_and_invalid_phase_settings_are_rejected(self) -> None:
+        with self.assertRaisesRegex(ValidationError, "gabor_phase_min_deg"):
+            make_stored_config(gabor_phase_deg=0)
+        with self.assertRaises(ValidationError):
+            make_stored_config(gabor_phase_min_deg=200, gabor_phase_max_deg=100)
+
+    def test_shipped_config_randomizes_the_full_cycle(self) -> None:
+        data = json.loads(CONFIG_PATH.read_text())["default"]
+        self.assertEqual((data["gabor_phase_min_deg"], data["gabor_phase_max_deg"]), (0, 360))
+        self.assertNotIn("gabor_phase_deg", data)
+
+    def test_phase_is_sent_to_mx_eye(self) -> None:
+        scene = make_scene(gabor_phase_min_deg=10, gabor_phase_max_deg=10)
+        scene._result_widget = Mock()
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+        scene.draw(Surface((1920, 1080)))
+        target = [
+            c for c in scene._mxbiflow.stimulus_event.call_args_list if c.args[1] == "target"
+        ][-1]
+        self.assertEqual(target.kwargs["metadata"]["phase_deg"], 10)
+
+
 class FourLocationTests(unittest.TestCase):
     """Up to four Gabor locations: the corners of a rectangle centred on
     the fixation point."""
