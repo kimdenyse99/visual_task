@@ -42,8 +42,9 @@ Gabor is on screen (`stimulus_duration_ms`):
 | On-screen "0%" | 0% trials rewarded / total | 0% trials rewarded (gaze reached the Gabor's side) / total |
 
 In both stages, 0% trials and trials that ended before the Gabor appeared
-(no fixation, broke fixation) are left out of "Rate" and the level-up check,
-and the reward GIF replaces the Gabor at its position.
+(no fixation, broke fixation) are left out of "Rate" and the level-up check.
+The reward GIF replaces the Gabor at its position, except for a rewarded 0%
+trial in the task (`withheld`), where it appears at the fixation point.
 
 ## Project layout
 
