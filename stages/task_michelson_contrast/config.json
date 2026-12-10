@@ -2,12 +2,14 @@
   "default": {
     "inter_trial_duration_ms": 500,
     "reward_duration_ms": 500,
+    "miss_reward_duration_ms": 150,
+    "feedback_gif_duration_ms": 500,
     "reward_gifs": ["m001.gif", "m006.gif", "m007.gif", "m009.gif"],
     "border_width": 40,
     "pixels_per_cm": 46,
     "background_color": [127, 127, 127],
 
-    "fixation_dwell_ms": 100,
+    "fixation_dwell_ms": 50,
     "dwell_grace_enabled": false,
     "dwell_grace_ms": 150,
     "show_gaze_trace": false,
@@ -21,15 +23,13 @@
     "fixation_delay_min_ms": 0,
     "fixation_delay_max_ms": 0,
 
-    "fixation_tolerance_cm": 1.8,
-    "stimulus_tolerance_cm": 1.8,
+    "fixation_tolerance_cm": 1.5,
+    "stimulus_tolerance_cm": 0.6,
 
     "position_distance_x_cm": 1.5,
     "position_distance_y_cm": 3,
 
-    "response_window_min_ms": 0,
-    "response_window_max_ms": 2000,
-    "stimulus_duration_ms": 2000,
+    "stimulus_duration_ms": 500,
 
     "target_size_cm": 2,
     "spatial_frequency_cpcm": 2,
