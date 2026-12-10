@@ -24,27 +24,26 @@ result models).
 
 ## Michelson contrast: task vs training
 
-`task_michelson_contrast` and `training_michelson_contrast` share the same
-trial flow, fixation and blink handling, timing, tolerance windows, Gabor
-settings and per-level contrast weights. Each has its own `config.json` and
-its own trial history. They differ only in how gaze is scored while the
-Gabor is on screen (`stimulus_duration_ms`):
+Both stages share the fixation step, blink handling, tolerance windows,
+Gabor drawing, reward GIFs and per-level contrast weights. Each has its own
+`config.json` and trial history. They differ in where the Gabor can appear
+and how gaze is scored while it is on screen (`stimulus_duration_ms`, which
+is also the response window):
 
 | | `task_michelson_contrast` | `training_michelson_contrast` |
 | --- | --- | --- |
-| Gaze enters the Gabor's window | Correct and rewarded, if inside the reward window (`response_window_min_ms`..`max_ms`); before or after it is a timeout (`early` / `late`) | Correct and rewarded at any point while the Gabor is shown (no reward window) |
-| Gaze enters the other side's window | Incorrect; the trial ends (`wrong_side`) | Counted (`wrong_side_entries`); the Gabor stays up, so the animal can still reach it and be rewarded |
-| No entry before the Gabor disappears | Timeout (`no_response`) | Timeout (`no_response`) |
-| 0% contrast: gaze enters the (invisible) Gabor's side | Incorrect (`false_alarm`) | Scored like a visible Gabor: correct and rewarded |
-| 0% contrast: gaze enters the other side | Incorrect (`false_alarm`) | Scored like a visible Gabor: counted, trial goes on |
-| 0% contrast: no entry | Correct and rewarded (`withheld`) | Timeout (`no_response`) |
-| On-screen "Error" | Trials that ended incorrect | Trials with at least one wrong-side entry (such a trial can also count as Correct) |
-| On-screen "0%" | 0% trials rewarded / total | 0% trials rewarded (gaze reached the Gabor's side) / total |
+| Gabor locations | Up to four (`stimulus_locations`): corners of a rectangle centred on the fixation point | Two: left and right |
+| Gabor phase | Random per trial (`gabor_phase_min_deg`..`max_deg`) | Fixed (`gabor_phase_deg`) |
+| Gaze enters the Gabor's window | **Hit**: full reward + GIF at the Gabor; the first entry decides | Correct: reward + GIF, at any point while the Gabor is shown |
+| Gaze enters another location's window | **Wrong**: no reward, trial ends | Counted (`wrong_side_entries`); the Gabor stays up, so the animal can still reach it |
+| Gaze stays in the fixation window the whole time | **Miss**: small reward (`miss_reward_duration_ms`), no GIF | Timeout (`no_response`) |
+| Anything else (no side entry, fixation not held) | Timeout | Timeout (`no_response`) |
+| 0% contrast | Nothing drawn, same window: fixation held is a **correct rejection** (full reward + GIF at the fixation point); any side entry a **false alarm** | Scored like a visible Gabor (looking at its side is rewarded) |
+| No fixation within the limit / fixation lost before onset | **Aborted**: no reward, not a timeout | Timeout (shown under "No fix") |
+| On-screen counts | Hit rate, Hit / Wrong / Miss, 0%: CR / FA, Timeout, Aborted | Rate, Correct, Error (trials with a wrong-side entry), Timeout, 0%, No fix |
 
-In both stages, 0% trials and trials that ended before the Gabor appeared
-(no fixation, broke fixation) are left out of "Rate" and the level-up check.
-The reward GIF replaces the Gabor at its position, except for a rewarded 0%
-trial in the task (`withheld`), where it appears at the fixation point.
+In both stages 0% trials and aborted / no-fixation trials are left out of
+the level-up rate.
 
 ## Project layout
 
