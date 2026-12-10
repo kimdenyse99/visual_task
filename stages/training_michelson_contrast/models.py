@@ -47,11 +47,11 @@ type StimulusSide = Literal["left", "right"]
 # gaze on the wrong side never ends a trial (it is counted in
 # wrong_side_entries); only reaching the Gabor or its deadline does.
 #   reached_gabor   gaze reached the Gabor while it was on screen (rewarded)
-#   no_response     Gabor shown (contrast > 0), gaze never reached it
+#   no_response     gaze never reached the Gabor before it disappeared
 #   no_fixation     gaze never settled on the fixation point in time
 #   broke_fixation  gaze left the fixation point during the delay
-#   withheld        0% contrast, gaze stayed off both sides (rewarded)
-#   false_alarm     0% contrast, gaze went to a side
+#   withheld, false_alarm  no longer produced (0% contrast is now scored
+#                          like a visible Gabor); kept so older results load
 type Response = Literal[
     "reached_gabor",
     "no_response",
@@ -161,7 +161,7 @@ class StoredConfig(BaseModel):
 
     # How long the Gabor stays up. Gaze reaching it at any point in this
     # time is rewarded (there is no separate reward window in training);
-    # otherwise the trial ends (TIMEOUT, or rewarded for 0% contrast).
+    # otherwise the trial ends as a TIMEOUT (at any contrast, 0% included).
     stimulus_duration_ms: PositiveInt = 1000
 
     # Tolerance areas, measured outward from each shape's edge: the
