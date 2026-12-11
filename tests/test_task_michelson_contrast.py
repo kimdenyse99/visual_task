@@ -1,6 +1,7 @@
 # pyright: reportPrivateUsage=false, reportUnknownLambdaType=false
 
 import json
+import math
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
@@ -20,6 +21,7 @@ from gabor_sprite import GaborSprite, gabor_pixels
 from gaze_input import GazeDwellDriver
 from stages.task_michelson_contrast import TaskMichelsonContrast
 from stages.task_michelson_contrast.models import (
+    STIMULUS_LOCATIONS,
     Config,
     ContrastOption,
     LevelConfig,
@@ -62,8 +64,7 @@ def make_stored_config(**overrides: Any) -> StoredConfig:
         "level_up_trial_count_threshold": 3,
         "fixation_delay_min_ms": 0,
         "fixation_delay_max_ms": 0,
-        "response_window_max_ms": 2000,
-        "stimulus_duration_ms": 2000,
+        "stimulus_duration_ms": 500,
         "levels": {1: make_level()},
     }
     values.update(overrides)
@@ -93,7 +94,7 @@ def make_result(
         ),
         trial_start_time=0.0,
         trial_end_time=0.0,
-        stimulus_side="left",
+        stimulus_side="lower_left",
         stimulus_center=(0, 0),
         contrast_percent=contrast,
         orientation_deg=0.0,
@@ -103,7 +104,7 @@ def make_result(
 
 
 def make_scene(
-    side: str = "left", contrast: float = 50.0, **config_overrides: Any
+    side: str = "lower_left", contrast: float = 50.0, **config_overrides: Any
 ) -> Any:
     """A scene with real stimuli and dwell logic but mocked hardware."""
     scene: Any = TaskMichelsonContrast.__new__(TaskMichelsonContrast)
@@ -127,6 +128,7 @@ def make_scene(
     scene._inside_fixation = False
     scene._inside_side_windows = {}
     scene._outside_fixation_since_ms = None
+    scene._left_fixation_in_window = False
     scene._mxbiflow.eye_sample = None
     scene._trackers = {}
     scene._trajectories = {}
@@ -136,7 +138,7 @@ def make_scene(
         lambda: scene._gaze_sample, scene, lost_grace_ms=float("inf")
     )
     with (
-        patch(f"{SCENE}.choice", side_effect=lambda seq: side if "left" in seq else seq[0]),
+        patch(f"{SCENE}.choice", side_effect=lambda seq: side if "lower_left" in seq else seq[0]),
         patch.object(
             TaskMichelsonContrast, "_pick_contrast_percent", return_value=contrast
         ),
@@ -288,8 +290,9 @@ class ConfigFileTests(unittest.TestCase):
         for key in (
             "fixation_tolerance_cm",
             "stimulus_tolerance_cm",
-            "response_window_max_ms",
             "stimulus_duration_ms",
+            "miss_reward_duration_ms",
+            "feedback_gif_duration_ms",
             "fixation_dwell_ms",
             "spatial_frequency_cpcm",
         ):
@@ -348,8 +351,7 @@ class ConfigFileTests(unittest.TestCase):
 
     def test_configured_fixation_dwell_delay_and_response_timing_are_used(self) -> None:
         scene = make_scene(fixation_dwell_ms=140, fixation_delay_min_ms=125,
-                           fixation_delay_max_ms=125, response_window_max_ms=400,
-                           stimulus_duration_ms=500)
+                           fixation_delay_max_ms=125, stimulus_duration_ms=500)
         with Clock() as clock:
             scene._on_trial_start()
             scene._on_press(-1, scene._positions["center"])
@@ -365,8 +367,8 @@ class ConfigFileTests(unittest.TestCase):
             last_timer(scene)[1]()
             display_gabor(scene, clock)
             self.assertEqual(last_timer(scene), (500, scene._on_stimulus_ended))
-            look(scene, clock, "left", at_ms=450)
-        self.assertEqual(scene._result.response, "late")
+            look(scene, clock, "lower_left", at_ms=450)
+        self.assertEqual(scene._result.response, "hit")
 
     def test_tolerances_are_measured_from_the_edges(self) -> None:
         config = make_config(
@@ -386,7 +388,7 @@ class TrialSetupTests(unittest.TestCase):
 
     def test_gabor_at_its_side_with_contrast_and_random_orientation(self) -> None:
         orientations: set[float] = set()
-        for side in ("left", "right"):
+        for side in ("lower_left", "lower_right"):
             for _ in range(5):
                 scene = make_scene(side, contrast=25)
                 self.assertEqual(scene._gabor.rect.center, scene._positions[side])
@@ -400,7 +402,7 @@ class TrialSetupTests(unittest.TestCase):
             scene: Any = TaskMichelsonContrast.__new__(TaskMichelsonContrast)
             scene._init_visual_stimulus(make_config())
             sides.add(scene._stimulus_side)
-        self.assertEqual(sides, {"left", "right"})
+        self.assertEqual(sides, set(STIMULUS_LOCATIONS))
 
     def test_reward_gif_is_one_of_the_configured_ones(self) -> None:
         names: set[str] = set()
@@ -409,18 +411,35 @@ class TrialSetupTests(unittest.TestCase):
         self.assertLessEqual(names, {"m001.gif", "m006.gif", "m007.gif", "m009.gif"})
 
     def test_reward_gif_replaces_gabor(self) -> None:
-        scene = make_scene("right", contrast=50)
-        self.assertEqual(scene._reward_gif.rect.center, scene._positions["right"])
+        scene = make_scene("lower_right", contrast=50)
+        self.assertEqual(scene._reward_gif.rect.center, scene._positions["lower_right"])
 
 
 class FixationTests(unittest.TestCase):
-    def test_fixation_timeout_is_a_timeout(self) -> None:
+    def test_no_fixation_within_the_limit_aborts_without_a_timeout(self) -> None:
         scene = make_scene()
         scene._on_trial_start()
         self.assertEqual(last_timer(scene), (5000, scene._on_fixation_timeout))
         scene._on_fixation_timeout()
-        self.assertEqual(scene._result.result, ResultEnum.TIMEOUT)
+        self.assertEqual(scene._result.result, ResultEnum.CANCELLED)
         self.assertEqual(scene._result.response, "no_fixation")
+        self.assertFalse(scene._result.counts_toward_rate)
+        scene._rewarder.give_reward.assert_not_called()
+        self.assertEqual(last_timer(scene), (500, scene.quit))
+
+    def test_losing_fixation_before_the_onset_aborts(self) -> None:
+        scene = make_scene(fixation_delay_min_ms=200, fixation_delay_max_ms=200)
+        with Clock() as clock:
+            scene._on_trial_start()
+            scene._on_press(-1, scene._positions["center"])
+            clock.advance_ms(51)
+            scene._check_all_trackers()
+            self.assertEqual(scene._phase, "delay")
+            scene._on_motion(-1, (0, 0))
+            scene.update(0.0)
+        self.assertEqual(scene._result.result, ResultEnum.CANCELLED)
+        self.assertEqual(scene._result.response, "broke_fixation")
+        scene._rewarder.give_reward.assert_not_called()
         self.assertEqual(last_timer(scene), (500, scene.quit))
 
     def test_response_clock_starts_on_the_display_flip(self) -> None:
@@ -436,10 +455,10 @@ class FixationTests(unittest.TestCase):
             with patch(f"{SCENE}.write_target_shown_event") as target_event:
                 shown_ns = display_gabor(scene, clock)
             self.assertEqual(target_event.call_args.kwargs["timestamp_ns"], shown_ns)
-            self.assertEqual(last_timer(scene), (2000, scene._on_stimulus_ended))
-            look(scene, clock, "left", at_ms=1999)
-        self.assertEqual(scene._result.result, ResultEnum.CORRECT)
-        self.assertAlmostEqual(scene._result.response_latency_ms, 1999)
+            self.assertEqual(last_timer(scene), (500, scene._on_stimulus_ended))
+            look(scene, clock, "lower_left", at_ms=499)
+        self.assertEqual(scene._result.response, "hit")
+        self.assertAlmostEqual(scene._result.response_latency_ms, 499)
 
     def test_leaving_the_area_resets_the_dwell_without_grace(self) -> None:
         scene = make_scene()
@@ -468,101 +487,161 @@ class FixationTests(unittest.TestCase):
 
 
 class VisibleContrastTests(unittest.TestCase):
-    def test_correct_gaze_flashes_reward_gif_then_inter_trial(self) -> None:
-        scene = make_scene("left")
+    """Contrast > 0: the first side entry decides; otherwise fixation held
+    for the whole response window is a miss, anything else a timeout."""
+
+    def test_hit_gives_full_reward_and_gif_at_the_gabor(self) -> None:
+        scene = make_scene("lower_left")
         with Clock() as clock:
             start_stimulus_phase(scene, clock)
-            look(scene, clock, "left", at_ms=30)
+            look(scene, clock, "lower_left", at_ms=30)
         self.assertEqual(scene._result.result, ResultEnum.CORRECT)
-        self.assertEqual(scene._result.response, "in_window")
-        scene._rewarder.give_reward.assert_called_once_with(1000)
+        self.assertEqual(scene._result.response, "hit")
+        self.assertEqual(scene._result.reward_kind, "full")
+        scene._rewarder.give_reward.assert_called_once_with(500)
         self.assertEqual(scene._phase, "reward")
         self.assertEqual(scene._sprites.sprites(), [scene._reward_gif])
+        self.assertEqual(scene._reward_gif.rect.center, scene._positions["lower_left"])
         self.assertEqual(scene._result.reward_asset, scene._reward_asset_name)
-        self.assertEqual(last_timer(scene), (1000, scene._on_reward_finished))
+        self.assertEqual(last_timer(scene), (500, scene._on_reward_finished))
 
         scene._on_reward_finished()
         self.assertEqual(scene._sprites.sprites(), [])
         self.assertEqual(scene._phase, "blank")
         self.assertEqual(last_timer(scene), (500, scene.quit))
 
-    def test_late_gaze_is_a_timeout(self) -> None:
-        scene = make_scene("right")
+    def test_feedback_gif_duration_is_its_own_setting(self) -> None:
+        scene = make_scene("lower_left", feedback_gif_duration_ms=700, reward_duration_ms=300)
         with Clock() as clock:
             start_stimulus_phase(scene, clock)
-            look(scene, clock, "right", at_ms=2001)
+            look(scene, clock, "lower_left", at_ms=30)
+        scene._rewarder.give_reward.assert_called_once_with(300)
+        self.assertEqual(last_timer(scene), (700, scene._on_reward_finished))
+
+    def test_wrong_side_gives_no_reward(self) -> None:
+        scene = make_scene("lower_left")
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+            look(scene, clock, "lower_right", at_ms=300)
+        self.assertEqual(scene._result.result, ResultEnum.INCORRECT)
+        self.assertEqual(scene._result.response, "wrong")
+        scene._rewarder.give_reward.assert_not_called()
+        self.assertEqual(scene._sprites.sprites(), [])
+        self.assertEqual(last_timer(scene), (500, scene.quit))
+
+    def test_first_entry_decides(self) -> None:
+        scene = make_scene("lower_left")
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+            look(scene, clock, "lower_right", at_ms=100)
+            look(scene, clock, "lower_left", at_ms=100)
+        self.assertEqual(scene._result.response, "wrong")
+
+    def test_fixation_held_for_the_whole_window_is_a_miss(self) -> None:
+        scene = make_scene("lower_left")
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+            self.assertEqual(last_timer(scene), (500, scene._on_stimulus_ended))
+            for _ in range(5):
+                clock.advance_ms(100)
+                scene.update(0.0)  # gaze stays on the fixation point
+            scene._on_stimulus_ended()
+        self.assertEqual(scene._result.result, ResultEnum.INCORRECT)
+        self.assertEqual(scene._result.response, "miss")
+        self.assertIs(scene._result.fixation_held, True)
+        self.assertEqual(scene._result.reward_kind, "small")
+        scene._rewarder.give_reward.assert_called_once_with(150)
+        self.assertEqual(scene._sprites.sprites(), [])  # no GIF
+        self.assertEqual(last_timer(scene), (500, scene.quit))
+
+    def test_zero_small_reward_gives_nothing(self) -> None:
+        scene = make_scene("lower_left", miss_reward_duration_ms=0)
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+            scene._on_stimulus_ended()
+        self.assertEqual(scene._result.response, "miss")
+        scene._rewarder.give_reward.assert_not_called()
+        self.assertEqual(scene._result.trial_reward_count, 0)
+
+    def test_leaving_fixation_without_a_side_entry_is_a_timeout(self) -> None:
+        scene = make_scene("lower_left")
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+            look(scene, clock, "center", at_ms=100)
+            scene._on_motion(-1, (0, 0))  # off fixation, not in a side window
+            scene.update(0.0)
+            look(scene, clock, "center", at_ms=100)  # back, but too late
+            scene.update(0.0)
+            scene._on_stimulus_ended()
         self.assertEqual(scene._result.result, ResultEnum.TIMEOUT)
-        self.assertEqual(scene._result.response, "no_response")
+        self.assertEqual(scene._result.response, "timeout")
+        self.assertIs(scene._result.fixation_held, False)
         scene._rewarder.give_reward.assert_not_called()
 
-    def test_window_already_occupied_at_onset_scores_without_reentry(self) -> None:
-        scene = make_scene("left", fixation_tolerance_cm=1.8, stimulus_tolerance_cm=1.8,
+    def test_gaze_already_in_a_side_window_at_onset_counts(self) -> None:
+        scene = make_scene("lower_left", fixation_tolerance_cm=1.8, stimulus_tolerance_cm=1.8,
                            fixation_point_radius_cm=0.3, target_size_cm=2)
         x, y = scene._positions["center"]
-        left_x, left_y = scene._positions["left"]
+        left_x, left_y = scene._positions["lower_left"]
         overlap = ((x + left_x) // 2, (y + left_y) // 2)
         with Clock() as clock:
             scene._on_trial_start()
             feed_gaze(scene, clock, overlap)
             clock.advance_ms(101)
             feed_gaze(scene, clock, overlap)
-            self.assertEqual(scene._result.result, ResultEnum.PENDING)
-            scene._rewarder.give_reward.assert_not_called()
-            clock.advance_ms(1)  # The latest valid gaze was acquired before the flip.
+            clock.advance_ms(1)
             display_gabor(scene, clock)
-        self.assertEqual(scene._result.result, ResultEnum.CORRECT)
+        self.assertEqual(scene._result.response, "hit")
         self.assertEqual(scene._result.response_latency_ms, 0)
-        scene._rewarder.give_reward.assert_called_once()
 
-    def test_configured_response_window_start_is_used(self) -> None:
-        scene = make_scene("left", response_window_min_ms=100)
+
+class ZeroContrastTests(unittest.TestCase):
+    """0%: no Gabor is drawn, but the same response window runs."""
+
+    def test_nothing_is_drawn_but_the_window_runs(self) -> None:
+        scene = make_scene(contrast=0)
         with Clock() as clock:
-            start_stimulus_phase(scene, clock)
-            look(scene, clock, "left", at_ms=50)
-        self.assertEqual(scene._result.response, "early")
-        scene._rewarder.give_reward.assert_not_called()
+            fixate(scene, clock)
+            self.assertNotIn(scene._gabor, scene._sprites)
+            self.assertIn(scene._fixation_point, scene._sprites)
+            with patch(f"{SCENE}.write_target_shown_event") as target_event:
+                display_gabor(scene, clock)
+            target_event.assert_not_called()
+            self.assertEqual(last_timer(scene), (500, scene._on_stimulus_ended))
 
-    def test_wrong_side_is_incorrect(self) -> None:
-        scene = make_scene("left")
-        with Clock() as clock:
-            start_stimulus_phase(scene, clock)
-            look(scene, clock, "right", at_ms=300)
-        self.assertEqual(scene._result.result, ResultEnum.INCORRECT)
-        self.assertEqual(scene._result.response, "wrong_side")
-        self.assertEqual(last_timer(scene), (500, scene.quit))
-
-    def test_missed_stimulus_is_a_timeout(self) -> None:
-        scene = make_scene("left")
-        with Clock() as clock:
-            start_stimulus_phase(scene, clock)
-            self.assertEqual(last_timer(scene), (2000, scene._on_stimulus_ended))
-            clock.advance_ms(2000)
-            scene._check_all_trackers()  # still on fixation: no response
-        scene._on_stimulus_ended()
-        self.assertEqual(scene._result.result, ResultEnum.TIMEOUT)
-        self.assertEqual(scene._result.response, "no_response")
-        self.assertEqual(scene._sprites.sprites(), [])
-        self.assertEqual(last_timer(scene), (500, scene.quit))
-        scene._rewarder.give_reward.assert_not_called()
-
-
-class CatchTrialTests(unittest.TestCase):
-    def test_catch_trial_without_side_response_rewards_at_fixation(self) -> None:
+    def test_fixation_held_is_a_correct_rejection_with_gif_at_fixation(self) -> None:
         scene = make_scene(contrast=0)
         with Clock() as clock:
             start_stimulus_phase(scene, clock)
-            clock.advance_ms(2000)
+            clock.advance_ms(500)
+            scene.update(0.0)
             last_timer(scene)[1]()
-        self.assertEqual(scene._result.response, "withheld")
+        self.assertEqual(scene._result.result, ResultEnum.CORRECT)
+        self.assertEqual(scene._result.response, "correct_rejection")
+        self.assertEqual(scene._result.reward_kind, "full")
+        scene._rewarder.give_reward.assert_called_once_with(500)
+        self.assertEqual(scene._sprites.sprites(), [scene._reward_gif])
         self.assertEqual(scene._reward_gif.rect.center, scene._positions["center"])
-        scene._rewarder.give_reward.assert_called_once()
+        self.assertEqual(last_timer(scene), (500, scene._on_reward_finished))
 
-    def test_response_on_a_catch_trial_is_an_immediate_false_alarm(self) -> None:
+    def test_saccade_to_either_side_is_a_false_alarm(self) -> None:
+        for side in ("lower_left", "lower_right"):
+            scene = make_scene("lower_left", contrast=0)
+            with Clock() as clock:
+                start_stimulus_phase(scene, clock)
+                look(scene, clock, side, at_ms=120)
+            self.assertEqual(scene._result.result, ResultEnum.INCORRECT)
+            self.assertEqual(scene._result.response, "false_alarm")
+            scene._rewarder.give_reward.assert_not_called()
+
+    def test_leaving_fixation_without_a_side_entry_is_a_timeout(self) -> None:
         scene = make_scene(contrast=0)
         with Clock() as clock:
             start_stimulus_phase(scene, clock)
-            look(scene, clock, "left", at_ms=25)
-        self.assertEqual(scene._result.response, "false_alarm")
+            scene._on_motion(-1, (0, 0))
+            scene.update(0.0)
+            scene._on_stimulus_ended()
+        self.assertEqual(scene._result.response, "timeout")
         scene._rewarder.give_reward.assert_not_called()
 
 
@@ -573,7 +652,7 @@ class DwellGraceTests(unittest.TestCase):
             scene._on_trial_start()
             scene._on_press(-1, scene._positions["center"])
             clock.advance_ms(60)
-            scene._on_motion(-1, scene._positions["left"])
+            scene._on_motion(-1, scene._positions["lower_left"])
             clock.advance_ms(30)
             scene._on_motion(-1, scene._positions["center"])
             clock.advance_ms(11)
@@ -591,7 +670,7 @@ class LostGazeSignalTests(unittest.TestCase):
         self.assertEqual(scene._phase, "stimulus")
 
     def test_missing_gaze_resets_only_the_fixation_dwell_and_is_logged(self) -> None:
-        scene = make_scene()
+        scene = make_scene(fixation_dwell_ms=100)
         with Clock() as clock:
             scene._on_trial_start()
             feed_gaze(scene, clock, scene._positions["center"])
@@ -626,51 +705,65 @@ class LostGazeSignalTests(unittest.TestCase):
         self.assertEqual(calls[2].kwargs["metadata"]["reason"], "window_exit")
 
     def test_dropout_keeps_gabor_visible_and_accepts_recovered_gaze(self) -> None:
-        scene = make_scene("left")
+        scene = make_scene("lower_left")
         with Clock() as clock:
             self._gaze_fixate(scene, clock)
             onset_ns = display_gabor(scene, clock)
             clock.advance_ms(30)
             feed_gaze(scene, clock, None)
-            clock.advance_ms(1959)
+            clock.advance_ms(300)
             feed_gaze(scene, clock, None)
             self.assertIn(scene._gabor, scene._sprites)
             self.assertEqual(scene._result.result, ResultEnum.PENDING)
             clock.advance_ms(10)
-            feed_gaze(scene, clock, scene._positions["left"],
-                      acquisition_ns=onset_ns + 1999 * 1_000_000)
-        self.assertEqual(scene._result.result, ResultEnum.CORRECT)
-        self.assertEqual(scene._result.response_latency_ms, 1999)
-        scene._rewarder.give_reward.assert_called_once()
+            feed_gaze(scene, clock, scene._positions["lower_left"],
+                      acquisition_ns=onset_ns + 340 * 1_000_000)
+        self.assertEqual(scene._result.response, "hit")
+        self.assertEqual(scene._result.response_latency_ms, 340)
         calls = scene._mxbiflow.gaze_event.call_args_list
         self.assertEqual([call.args[0] for call in calls[-4:]], [
             "gaze_lost", "gaze_recovered", "window_exited", "window_entered",
         ])
-        self.assertEqual(calls[-1].kwargs["metadata"]["window"], "left")
+        self.assertEqual(calls[-1].kwargs["metadata"]["window"], "lower_left")
 
     def test_invalid_gaze_at_stimulus_onset_does_not_score(self) -> None:
-        scene = make_scene("left")
+        scene = make_scene("lower_left")
         with Clock() as clock:
             self._gaze_fixate(scene, clock)
             display_gabor(scene, clock)
             feed_gaze(scene, clock, None)
             self.assertEqual(scene._result.result, ResultEnum.PENDING)
             clock.advance_ms(10)
-            feed_gaze(scene, clock, scene._positions["left"])
-        self.assertEqual(scene._result.result, ResultEnum.CORRECT)
+            feed_gaze(scene, clock, scene._positions["lower_left"])
+        self.assertEqual(scene._result.response, "hit")
 
-    def test_dropout_until_the_deadline_times_out_normally(self) -> None:
+    def test_lost_signal_means_fixation_was_not_held(self) -> None:
         scene = make_scene()
         with Clock() as clock:
             self._gaze_fixate(scene, clock)
             display_gabor(scene, clock)
             feed_gaze(scene, clock, None)
-            clock.advance_ms(2000)
+            clock.advance_ms(500)
             feed_gaze(scene, clock, None)
             last_timer(scene)[1]()
-        self.assertEqual(scene._result.response, "no_response")
-        self.assertFalse(scene._result.ended_by_blink)
+        self.assertEqual(scene._result.response, "timeout")
+        self.assertIs(scene._result.fixation_held, False)
         scene._rewarder.give_reward.assert_not_called()
+
+    def test_short_blink_is_tolerated_with_dwell_grace(self) -> None:
+        scene = make_scene(dwell_grace_enabled=True, dwell_grace_ms=150)
+        with Clock() as clock:
+            self._gaze_fixate(scene, clock)
+            display_gabor(scene, clock)
+            clock.advance_ms(100)
+            feed_gaze(scene, clock, None)
+            clock.advance_ms(100)
+            feed_gaze(scene, clock, None)
+            feed_gaze(scene, clock, scene._positions["center"])
+            clock.advance_ms(300)
+            feed_gaze(scene, clock, scene._positions["center"])
+            last_timer(scene)[1]()
+        self.assertEqual(scene._result.response, "miss")
 
 
 class FixationDwellSettingTests(unittest.TestCase):
@@ -692,7 +785,7 @@ class FixationDwellSettingTests(unittest.TestCase):
             for _ in range(3):  # look, then leave before 100 ms, three times
                 scene._on_press(-1, scene._positions["center"])
                 clock.advance_ms(80)
-                scene._on_motion(-1, scene._positions["left"])
+                scene._on_motion(-1, scene._positions["lower_left"])
                 clock.advance_ms(30)
                 scene._check_all_trackers()
             self.assertEqual(scene._phase, "fixation")
@@ -707,7 +800,7 @@ class AreaOverlapWarningTests(unittest.TestCase):
     def _warnings(self, **overrides: Any) -> list[str]:
         config = make_config(**overrides)
         with patch(f"{SCENE}.logger") as log, patch(
-            f"{SCENE}._overlap_warnings_shown", set[tuple[float, float, float]]()
+            f"{SCENE}._overlap_warnings_shown", set[str]()
         ):
             TaskMichelsonContrast._warn_if_areas_overlap(config)
             TaskMichelsonContrast._warn_if_areas_overlap(config)
@@ -783,7 +876,7 @@ class ToleranceAreaEventTests(unittest.TestCase):
         )
 
     def test_gabor_event_carries_both_side_areas(self) -> None:
-        scene = make_scene("right", contrast=50)
+        scene = make_scene("lower_right", contrast=50)
         with Clock() as clock:
             start_stimulus_phase(scene, clock)
         self._draw(scene)
@@ -792,11 +885,11 @@ class ToleranceAreaEventTests(unittest.TestCase):
         self.assertEqual(
             metadata["tolerance_area"],
             [
-                {"radius": radius, "unit": "px", "position": list(scene._positions["left"])},
-                {"radius": radius, "unit": "px", "position": list(scene._positions["right"])},
+                {"radius": radius, "unit": "px", "position": list(scene._positions[loc])}
+                for loc in STIMULUS_LOCATIONS
             ],
         )
-        self.assertEqual(metadata["side"], "right")
+        self.assertEqual(metadata["side"], "lower_right")
         self.assertEqual(metadata["contrast_percent"], 50)
 
     def test_redrawing_sends_no_extra_events(self) -> None:
@@ -808,6 +901,133 @@ class ToleranceAreaEventTests(unittest.TestCase):
         kinds = [c.args[0] for c in scene._mxbiflow.stimulus_event.call_args_list]
         self.assertNotIn("stimulus_changed", kinds)
         self.assertEqual(kinds.count("stimulus_shown"), 2)  # fixation + Gabor
+
+
+class GaborPhaseTests(unittest.TestCase):
+    def test_phase_is_random_within_the_range_and_saved(self) -> None:
+        phases: set[float] = set()
+        for _ in range(20):
+            scene = make_scene(gabor_phase_min_deg=30, gabor_phase_max_deg=120)
+            scene._animal.base_info = make_result().animal
+            self.assertTrue(30 <= scene._phase_deg <= 120)
+            phases.add(scene._phase_deg)
+            scene._result = scene._init_result(scene._animal)
+            self.assertEqual(scene._result.phase_deg, scene._phase_deg)
+        self.assertGreater(len(phases), 1)
+
+    def test_phase_is_used_to_draw_the_gabor(self) -> None:
+        with patch(f"{SCENE}.GaborSprite") as sprite:
+            make_scene(gabor_phase_min_deg=90, gabor_phase_max_deg=90)
+        self.assertEqual(sprite.call_args.kwargs["phase_deg"], 90)
+
+    def test_fixed_phase_when_min_equals_max(self) -> None:
+        scene = make_scene(gabor_phase_min_deg=45, gabor_phase_max_deg=45)
+        self.assertEqual(scene._phase_deg, 45)
+
+    def test_old_and_invalid_phase_settings_are_rejected(self) -> None:
+        with self.assertRaisesRegex(ValidationError, "gabor_phase_min_deg"):
+            make_stored_config(gabor_phase_deg=0)
+        with self.assertRaises(ValidationError):
+            make_stored_config(gabor_phase_min_deg=200, gabor_phase_max_deg=100)
+
+    def test_shipped_config_randomizes_the_full_cycle(self) -> None:
+        data = json.loads(CONFIG_PATH.read_text())["default"]
+        self.assertEqual((data["gabor_phase_min_deg"], data["gabor_phase_max_deg"]), (0, 360))
+        self.assertNotIn("gabor_phase_deg", data)
+
+    def test_phase_is_sent_to_mx_eye(self) -> None:
+        scene = make_scene(gabor_phase_min_deg=10, gabor_phase_max_deg=10)
+        scene._result_widget = Mock()
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+        scene.draw(Surface((1920, 1080)))
+        target = [
+            c for c in scene._mxbiflow.stimulus_event.call_args_list if c.args[1] == "target"
+        ][-1]
+        self.assertEqual(target.kwargs["metadata"]["phase_deg"], 10)
+
+
+class FourLocationTests(unittest.TestCase):
+    """Up to four Gabor locations: the corners of a rectangle centred on
+    the fixation point."""
+
+    def test_locations_form_a_rectangle_centred_on_fixation(self) -> None:
+        config = make_config(
+            position_distance_x_cm=1.5, position_distance_y_cm=3.0, pixels_per_cm=46.0
+        )
+        p = TaskMichelsonContrast._stimulus_positions(config)
+        cx, cy = p["center"]
+        # Larger pygame x is higher on the rotated screen.
+        self.assertEqual(p["lower_left"], (cx - 69, cy - 138))
+        self.assertEqual(p["lower_right"], (cx - 69, cy + 138))
+        self.assertEqual(p["upper_left"], (cx + 69, cy - 138))
+        self.assertEqual(p["upper_right"], (cx + 69, cy + 138))
+        distances = {round(math.dist(p["center"], p[loc]), 6) for loc in STIMULUS_LOCATIONS}
+        self.assertEqual(len(distances), 1)  # all equally far from fixation
+
+    def test_shipped_config_uses_all_four_locations(self) -> None:
+        data = json.loads(CONFIG_PATH.read_text())["default"]
+        self.assertEqual(data["stimulus_locations"], list(STIMULUS_LOCATIONS))
+
+    def test_gabor_and_reward_gif_at_an_upper_location(self) -> None:
+        scene = make_scene("upper_right")
+        self.assertEqual(scene._gabor.rect.center, scene._positions["upper_right"])
+        self.assertEqual(scene._reward_gif.rect.center, scene._positions["upper_right"])
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+            look(scene, clock, "upper_right", at_ms=200)
+        self.assertEqual(scene._result.response, "hit")
+
+    def test_any_other_location_is_wrong(self) -> None:
+        for other in ("lower_left", "lower_right", "upper_left"):
+            scene = make_scene("upper_right")
+            with Clock() as clock:
+                start_stimulus_phase(scene, clock)
+                look(scene, clock, other, at_ms=200)
+            self.assertEqual(scene._result.response, "wrong", other)
+
+    def test_any_location_is_a_false_alarm_at_zero_contrast(self) -> None:
+        for loc in STIMULUS_LOCATIONS:
+            scene = make_scene("lower_left", contrast=0)
+            with Clock() as clock:
+                start_stimulus_phase(scene, clock)
+                look(scene, clock, loc, at_ms=200)
+            self.assertEqual(scene._result.response, "false_alarm", loc)
+
+    def test_only_configured_locations_are_used(self) -> None:
+        two = ["lower_left", "lower_right"]
+        config = make_config(stimulus_locations=two)
+        seen: set[str] = set()
+        for _ in range(60):
+            scene: Any = TaskMichelsonContrast.__new__(TaskMichelsonContrast)
+            scene._init_visual_stimulus(config)
+            seen.add(scene._stimulus_side)
+        self.assertEqual(seen, set(two))
+        # And only their windows score: an upper location is just "outside".
+        scene = make_scene("lower_left", stimulus_locations=two)
+        with Clock() as clock:
+            start_stimulus_phase(scene, clock)
+            look(scene, clock, "upper_left", at_ms=200)
+        self.assertEqual(scene._result.result, ResultEnum.PENDING)
+
+    def test_invalid_location_lists_are_rejected(self) -> None:
+        for bad in ([], ["lower_left", "lower_left"], ["middle"]):
+            with self.subTest(bad=bad), self.assertRaises(ValidationError):
+                make_stored_config(stimulus_locations=bad)
+
+    def test_upper_and_lower_windows_overlap_is_warned(self) -> None:
+        config = make_config(
+            fixation_point_radius_cm=0.3,
+            fixation_tolerance_cm=1.5,
+            stimulus_tolerance_cm=0.6,
+            target_size_cm=2.0,
+        )
+        with patch(f"{SCENE}.logger") as log, patch(
+            f"{SCENE}._overlap_warnings_shown", set[str]()
+        ):
+            TaskMichelsonContrast._warn_if_areas_overlap(config)
+        message = log.warning.call_args.args[1]
+        self.assertIn("lower_left/upper_left by 9 px", message)
 
 
 class EndOfTrialTests(unittest.TestCase):
@@ -874,7 +1094,7 @@ class SettlementTests(unittest.TestCase):
                 },
                 **{
                     i: make_result(
-                        trial_id=i, result=ResultEnum.TIMEOUT, response=response
+                        trial_id=i, result=ResultEnum.CANCELLED, response=response
                     )
                     for i, response in ((5, "no_fixation"), (6, "broke_fixation"))
                 },
@@ -895,32 +1115,36 @@ class SettlementTests(unittest.TestCase):
         ]
         self.assertFalse(self._settle(scene, previous))
 
-    def test_summary_counts_zero_contrast_separately(self) -> None:
+    def test_summary_shows_each_outcome(self) -> None:
         scene = make_scene()
+        outcomes = [
+            ("hit", ResultEnum.CORRECT, 50),
+            ("hit", ResultEnum.CORRECT, 50),
+            ("wrong", ResultEnum.INCORRECT, 50),
+            ("miss", ResultEnum.INCORRECT, 50),
+            ("timeout", ResultEnum.TIMEOUT, 50),
+            ("correct_rejection", ResultEnum.CORRECT, 0),
+            ("false_alarm", ResultEnum.INCORRECT, 0),
+            ("timeout", ResultEnum.TIMEOUT, 0),
+            ("no_fixation", ResultEnum.CANCELLED, 50),
+            ("broke_fixation", ResultEnum.CANCELLED, 0),
+        ]
         trials = TrialResults(
             root={
-                1: make_result(trial_id=1, result=ResultEnum.CORRECT, contrast=50),
-                2: make_result(trial_id=2, result=ResultEnum.CORRECT, contrast=0),
-                3: make_result(trial_id=3, result=ResultEnum.INCORRECT, contrast=0),
-                4: make_result(
-                    trial_id=4, result=ResultEnum.TIMEOUT, response="no_fixation"
-                ),
-                5: make_result(
-                    trial_id=5,
-                    result=ResultEnum.TIMEOUT,
-                    response="broke_fixation",
-                    contrast=0,
-                ),
+                i: make_result(trial_id=i, result=r, response=resp, contrast=c)
+                for i, (resp, r, c) in enumerate(outcomes, 1)
             }
+            | {99: make_result(trial_id=99, result=ResultEnum.CANCELLED)}
         )
         scene._load_trials = Mock(return_value=trials)
         summary = scene._result_summary()
-        self.assertIn("Correct 1", summary)
-        self.assertIn("Error 0", summary)
-        self.assertIn("Timeout 0", summary)
-        self.assertIn("0% 1/2", summary)
-        self.assertIn("No fix 2", summary)
-        self.assertNotIn("Blink", summary)
+        # Hit rate: 2 hits among the 5 visible trials that reached the window.
+        self.assertIn("Hit rate 40.0%", summary)
+        self.assertIn("Hit 2 | Wrong 1 | Miss 1", summary)
+        self.assertIn("0%: CR 1 FA 1", summary)
+        self.assertIn("Timeout 2", summary)
+        self.assertIn("Aborted 2", summary)
+        self.assertIn("Cancelled 1", summary)
 
 
 class ToleranceAreaOutlineTests(unittest.TestCase):
@@ -934,7 +1158,7 @@ class ToleranceAreaOutlineTests(unittest.TestCase):
         scene = make_scene(show_tolerance_areas=True)
         expected = {
             (scene._positions[area], round(scene._area_radius_px(area)))
-            for area in ("center", "left", "right")
+            for area in ("center", *STIMULUS_LOCATIONS)
         }
         for phase in ("fixation", "delay", "stimulus", "reward", "blank"):
             scene._phase = phase

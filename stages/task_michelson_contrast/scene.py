@@ -1,9 +1,28 @@
-"""Train gaze responses to a Gabor with per-level contrast settings.
+"""Gabor detection task with hit / miss / correct-rejection scoring.
 
-An initial fixation dwell and optional configured delay are followed by a
-left or right Gabor. Gaze inside a side window at or after presentation is
-scored immediately. After presentation, missing gaze leaves the Gabor visible
-and the response clock keeps running.
+1. Fixation: gaze must stay in the fixation window for fixation_dwell_ms
+   within fixation_timeout_ms, otherwise the trial is aborted (no_fixation:
+   no reward, not a timeout) and the next trial starts.
+2. Delay (fixation_delay_*): losing fixation here aborts the trial
+   (broke_fixation). The fixation point stays visible from here on.
+3. Response window (stimulus_duration_ms, from the onset): a Gabor at one
+   of the stimulus_locations (up to four: the corners of a rectangle
+   centred on the fixation point), or nothing at 0% contrast (the window
+   still runs).
+   * Contrast > 0: the first entry into a location's window decides - the
+     Gabor's location is a hit (full reward + GIF there), any other
+     location is wrong (no reward). With no entry, fixation held for the whole window
+     is a miss (small reward), anything else a timeout.
+   * 0%: fixation held for the whole window is a correct rejection (full
+     reward + GIF at the fixation point); entering any location's window
+     is a false alarm;
+     anything else a timeout.
+   "Held" means gaze stayed in the fixation window throughout; losing the
+   eye signal counts as leaving it (dwell_grace_ms tolerates short exits
+   when dwell_grace_enabled).
+4. Feedback: after a hit or correct rejection the GIF shows for
+   feedback_gif_duration_ms.
+5. Inter-trial: inter_trial_duration_ms of blank screen.
 """
 
 import math
@@ -56,6 +75,8 @@ from trial_events import write_target_shown_event
 from .models import (
     LEVEL_TABLE,
     PATH,
+    RESPONSE_RESULTS,
+    RewardKind,
     Config,
     Response,
     Result,
@@ -73,7 +94,7 @@ if TYPE_CHECKING:
     from pygame.surface import Surface as SurfaceType
 
 type Phase = Literal["blank", "fixation", "delay", "stimulus", "reward"]
-type Window = Literal["fixation", "left", "right"]
+type Window = Literal["fixation", "lower_left", "lower_right", "upper_left", "upper_right"]
 
 
 class _CancellableTask(Protocol):
@@ -108,7 +129,7 @@ class FixationPoint(Sprite):
 _pending_touch_positions: dict[int, tuple[int, int]] | None = None
 
 # Area layouts already warned about, so the warning shows once per run.
-_overlap_warnings_shown: set[tuple[float, float, float]] = set()
+_overlap_warnings_shown: set[str] = set()
 
 
 class TaskMichelsonContrast(Scene):
@@ -138,6 +159,9 @@ class TaskMichelsonContrast(Scene):
         self._inside_fixation = False
         self._inside_side_windows: dict[int, set[StimulusSide]] = {}
         self._outside_fixation_since_ms: float | None = None
+        # Whether gaze has left the fixation window during the response
+        # window (decides miss / correct rejection vs timeout).
+        self._left_fixation_in_window = False
 
         self._animal = self._mxbiflow.session.require_current_animal()
         self._config = self._init_config(self._animal, self._mxbiflow)
@@ -247,6 +271,7 @@ class TaskMichelsonContrast(Scene):
             stimulus_center=self._positions[self._stimulus_side],
             contrast_percent=self._contrast_percent,
             orientation_deg=self._orientation_deg,
+            phase_deg=self._phase_deg,
             spatial_frequency_cpcm=self._config.stored.spatial_frequency_cpcm,
         )
 
@@ -309,16 +334,21 @@ class TaskMichelsonContrast(Scene):
 
     @staticmethod
     def _stimulus_positions(config: Config) -> dict[str, tuple[int, int]]:
-        """Fixation ("center") and the two Gabor positions, in pygame
-        pixels. Same geometry as visual_3pt_calibration_v2's positions."""
+        """Fixation ("center") and the four Gabor locations, in pygame
+        pixels: the corners of a rectangle centred on the fixation point.
+        The lower two are visual_3pt_calibration_v2's left/right positions;
+        the upper two mirror them above the fixation point (larger pygame
+        x is higher on the rotated screen)."""
         screen_size = config.screen_size
-        center = (screen_size.width * 3 // 4, screen_size.height // 2)
+        center = (int(screen_size.width * 2.8 // 4), screen_size.height // 2)
         offset_x_px = round(config.cm_to_px(config.stored.position_distance_x_cm))
         offset_y_px = round(config.cm_to_px(config.stored.position_distance_y_cm))
         return {
             "center": center,
-            "left": (center[0] - offset_x_px, center[1] - offset_y_px),
-            "right": (center[0] - offset_x_px, center[1] + offset_y_px),
+            "lower_left": (center[0] - offset_x_px, center[1] - offset_y_px),
+            "lower_right": (center[0] - offset_x_px, center[1] + offset_y_px),
+            "upper_left": (center[0] + offset_x_px, center[1] - offset_y_px),
+            "upper_right": (center[0] + offset_x_px, center[1] + offset_y_px),
         }
 
     @staticmethod
@@ -343,12 +373,14 @@ class TaskMichelsonContrast(Scene):
             stored.fixation_point_inner_radius_ratio,
         )
 
-        sides: list[StimulusSide] = ["left", "right"]
-        self._stimulus_side: StimulusSide = choice(sides)
+        self._stimulus_side: StimulusSide = choice(stored.stimulus_locations)
         self._contrast_percent = self._pick_contrast_percent(config)
         self._orientation_deg = round(
             uniform(stored.gabor_orientation_min_deg, stored.gabor_orientation_max_deg),
             2,
+        )
+        self._phase_deg = round(
+            uniform(stored.gabor_phase_min_deg, stored.gabor_phase_max_deg), 2
         )
         size_px = max(1, round(config.target_size_px))
         self._gabor = GaborSprite(
@@ -358,7 +390,7 @@ class TaskMichelsonContrast(Scene):
             contrast=self._contrast_percent / 100,
             background=stored.background_color,
             orientation_deg=self._orientation_deg,
-            phase_deg=stored.gabor_phase_deg,
+            phase_deg=self._phase_deg,
         )
 
         # Decode every reward GIF now - only the first trial of a run pays
@@ -367,8 +399,11 @@ class TaskMichelsonContrast(Scene):
         for name in stored.reward_gifs:
             load_gif_frames(GIF_STIMULUS_DIR / name, size_px)
         self._reward_asset_name = choice(stored.reward_gifs)
+        # A hit shows the GIF where the Gabor was; a correct rejection
+        # (0%) shows it at the fixation point.
         reward_center = (
-            self._positions["center"] if self._contrast_percent == 0
+            self._positions["center"]
+            if self._contrast_percent == 0
             else self._positions[self._stimulus_side]
         )
         self._reward_gif = AnimatedGifSprite(
@@ -377,28 +412,31 @@ class TaskMichelsonContrast(Scene):
 
     @classmethod
     def _warn_if_areas_overlap(cls, config: Config) -> None:
-        """Log a warning (once per layout per run) when the fixation window
-        overlaps a side window: gaze held in the overlap is already inside
-        that side window when the Gabor appears, which scores at once."""
+        """Log a warning (once per layout per run) when tolerance windows
+        overlap: the fixation window with a location's window (gaze held in
+        the overlap scores for that location as soon as the onset), or two
+        locations' windows with each other (one gaze sample enters both)."""
         positions = cls._stimulus_positions(config)
-        fixation_r = config.fixation_tolerance_distance_px
-        stimulus_r = config.stimulus_tolerance_distance_px
-        distance = math.dist(positions["center"], positions["left"])
-        overlap = fixation_r + stimulus_r - distance
-        key = (round(fixation_r, 1), round(stimulus_r, 1), round(distance, 1))
-        if overlap <= 0 or key in _overlap_warnings_shown:
+        locations = config.stored.stimulus_locations
+        radius = {"center": config.fixation_tolerance_distance_px} | {
+            loc: config.stimulus_tolerance_distance_px for loc in locations
+        }
+        names = ["center", *locations]
+        overlaps: list[str] = []
+        for i, a in enumerate(names):
+            for b in names[i + 1 :]:
+                overlap = radius[a] + radius[b] - math.dist(positions[a], positions[b])
+                if overlap > 0:
+                    overlaps.append(f"{a}/{b} by {overlap:.0f} px")
+        key = ", ".join(overlaps)
+        if not overlaps or key in _overlap_warnings_shown:
             return
         _overlap_warnings_shown.add(key)
         logger.warning(
-            "Fixation and stimulus tolerance areas overlap by {:.0f} px "
-            "(fixation radius {:.0f} px + stimulus radius {:.0f} px > {:.0f} px "
-            "apart): gaze in the overlap scores for that side as soon as the "
-            "Gabor appears. Reduce fixation_tolerance_cm / "
-            "stimulus_tolerance_cm or move the positions apart.",
-            overlap,
-            fixation_r,
-            stimulus_r,
-            distance,
+            "Tolerance windows overlap ({}): gaze in an overlap counts for "
+            "both windows. Reduce fixation_tolerance_cm / stimulus_tolerance_cm "
+            "or move the positions apart (position_distance_x_cm / _y_cm).",
+            key,
         )
 
     # endregion stimulus
@@ -488,6 +526,8 @@ class TaskMichelsonContrast(Scene):
         self._check_all_trackers()
         if self._phase == "delay":
             self._check_fixation_held()
+        elif self._phase == "stimulus":
+            self._track_fixation_in_window()
         elif self._phase == "reward":
             self._reward_gif.update(dt_s)
         self._prune_trace()
@@ -523,9 +563,10 @@ class TaskMichelsonContrast(Scene):
                 target_metadata={
                     "contrast_percent": self._contrast_percent,
                     "orientation_deg": self._orientation_deg,
+                    "phase_deg": self._phase_deg,
                     "spatial_frequency_cpcm": self._config.stored.spatial_frequency_cpcm,
                     "side": self._stimulus_side,
-                    # Both side areas: either can complete a gaze dwell
+                    # Every location's window: any of them can be entered
                     # while the Gabor is shown.
                     "tolerance_area": [
                         {
@@ -533,7 +574,7 @@ class TaskMichelsonContrast(Scene):
                             "unit": "px",
                             "position": list(self._positions[side]),
                         }
-                        for side in ("left", "right")
+                        for side in self._config.stored.stimulus_locations
                     ],
                 },
                 fixation_metadata=self._fixation_event_metadata(),
@@ -572,7 +613,7 @@ class TaskMichelsonContrast(Scene):
     def _on_fixation_timeout(self) -> None:
         self._phase_task = None
         if self._phase == "fixation":
-            self._resolve(ResultEnum.TIMEOUT, "no_fixation")
+            self._finish("no_fixation")
 
     def _on_fixation_acquired(self) -> None:
         self._result.fixation_latency_ms = max(
@@ -603,21 +644,24 @@ class TaskMichelsonContrast(Scene):
         if self._outside_fixation_since_ms is None:
             self._outside_fixation_since_ms = now_ms
         if now_ms - self._outside_fixation_since_ms >= self._config.dwell_grace_ms:
-            self._resolve(ResultEnum.TIMEOUT, "broke_fixation")
+            self._finish("broke_fixation")
 
     def _start_stimulus_phase(self) -> None:
         if self._phase != "delay":
             return
         if self._is_gaze_lost():
             self._result.ended_by_blink = True
-            self._resolve(ResultEnum.TIMEOUT, "broke_fixation")
+            self._finish("broke_fixation")
             return
         self._check_fixation_held()
         if self._phase != "delay":
             return
         self._cancel_phase_timer()
         self._phase = "stimulus"
-        self._sprites.add(self._gabor)
+        # At 0% nothing is drawn; the response window still starts at the
+        # next display flip, as it would for a visible Gabor.
+        if self._contrast_percent > 0:
+            self._sprites.add(self._gabor)
         self._mxbiflow.after_next_display_flip(self._on_stimulus_presented)
 
     def _on_stimulus_presented(self, timestamp_ns: int, monotonic_ns: int) -> None:
@@ -627,9 +671,12 @@ class TaskMichelsonContrast(Scene):
         self._stimulus_onset_ms = monotonic_ns / 1_000_000
         # A window already occupied at onset is eligible for an immediate response.
         self._inside_side_windows.clear()
+        self._left_fixation_in_window = False
+        self._outside_fixation_since_ms = None
         self._start_phase_timer(
             self._config.stored.stimulus_duration_ms, self._on_stimulus_ended
         )
+        self._track_fixation_in_window()
         self._poll_gaze()
         sample = self._gaze_sample
         if sample is not None:
@@ -637,6 +684,8 @@ class TaskMichelsonContrast(Scene):
         for touch_id, tracker in self._trackers.items():
             if self._phase == "stimulus" and touch_id != GAZE_TOUCH_ID and tracker.last_pos is not None:
                 self._check_response(touch_id, tracker.last_pos)
+        if self._contrast_percent == 0 or self._phase != "stimulus":
+            return
         assert self._gabor.rect is not None
         center = self._gabor.rect.center
         write_target_shown_event(
@@ -647,24 +696,49 @@ class TaskMichelsonContrast(Scene):
             (round(center[0]), round(center[1])),
             timestamp_ns=timestamp_ns,
         )
+    def _track_fixation_in_window(self) -> None:
+        """During the response window: note whether gaze has left the
+        fixation window (for longer than the dwell grace, if enabled). A
+        lost eye signal counts as having left it."""
+        if self._left_fixation_in_window:
+            return
+        inside = not self._is_gaze_lost() and any(
+            tracker.last_pos is not None and self._is_in_area(tracker.last_pos, "center")
+            for tracker in self._trackers.values()
+        )
+        if inside:
+            self._outside_fixation_since_ms = None
+            return
+        now_ms = monotonic() * 1000
+        if self._outside_fixation_since_ms is None:
+            self._outside_fixation_since_ms = now_ms
+        if now_ms - self._outside_fixation_since_ms >= self._config.dwell_grace_ms:
+            self._left_fixation_in_window = True
+
     def _on_stimulus_ended(self) -> None:
-        """The response deadline passed without an entry."""
+        """The response window closed without a side entry."""
         if self._phase != "stimulus":
             return
-        if self._contrast_percent == 0:
-            self._resolve(ResultEnum.CORRECT, "withheld")
+        self._track_fixation_in_window()
+        held = not self._left_fixation_in_window
+        self._result.fixation_held = held
+        if not held:
+            self._finish("timeout")
+        elif self._contrast_percent == 0:
+            self._finish("correct_rejection")
         else:
-            self._resolve(ResultEnum.TIMEOUT, "no_response")
+            self._finish("miss")
 
-    def _resolve(self, result: ResultEnum, response: Response) -> None:
+    def _finish(self, response: Response) -> None:
+        """End the trial with this outcome: store it, give the matching
+        reward and feedback, then start the inter-trial period."""
         if self._result.result != ResultEnum.PENDING:
             return
-        self._result.result = result
+        self._result.result = RESPONSE_RESULTS[response]
         self._result.response = response
         logger.info(
-            "Trial {}: {} ({}), {}% contrast on the {}, latency {} ms",
+            "Trial {}: {}, {}% contrast on the {}, latency {} ms",
             self._animal.trial_id,
-            result,
             response,
             self._contrast_percent,
             self._stimulus_side,
@@ -673,18 +747,21 @@ class TaskMichelsonContrast(Scene):
         self._cancel_phase_timer()
         self._sprites.empty()
 
-        if result is ResultEnum.CORRECT:
-            # The reward GIF replaces the Gabor while the reward runs; the
-            # inter-trial period starts once both are over.
+        if response in ("hit", "correct_rejection"):
+            # The GIF replaces the Gabor (hit) or appears at the fixation
+            # point (correct rejection) while the full reward runs; the
+            # inter-trial period starts once the GIF is gone.
             self._phase = "reward"
             self._sprites.add(self._reward_gif)
             self._result.reward_asset = self._reward_asset_name
-            self._give_reward()
+            self._give_reward("full")
             self._start_phase_timer(
-                self._config.stored.reward_duration_ms, self._on_reward_finished
+                self._config.stored.feedback_gif_duration_ms, self._on_reward_finished
             )
-        else:
-            self._start_inter_trial()
+            return
+        if response == "miss":
+            self._give_reward("small")
+        self._start_inter_trial()
 
     def _on_reward_finished(self) -> None:
         self._phase_task = None
@@ -754,42 +831,35 @@ class TaskMichelsonContrast(Scene):
     # region views
     def _result_summary(self) -> str:
         level = self._result.animal.level
-        level_correct = 0
+        level_hits = 0
         level_valid = 0
-        counts = dict.fromkeys(ResultEnum, 0)
-        zero_total = 0
-        zero_rewarded = 0
-        no_fixation = 0
+        responses: dict[str, int] = {}
+        cancelled = 0
         reward = 0
         for trial in self._load_trials().root.values():
             reward += trial.trial_reward_count + trial.trial_manual_reward_count
-            if trial.result is ResultEnum.CANCELLED:
-                counts[ResultEnum.CANCELLED] += 1
-                continue
-            if trial.is_fixation_failure:
-                no_fixation += 1
-                continue
-            if trial.is_zero_contrast:
-                zero_total += 1
-                zero_rewarded += trial.result is ResultEnum.CORRECT
-                continue
-            counts[trial.result] += 1
-            if trial.animal.level == level:
+            if trial.response is not None:
+                responses[trial.response] = responses.get(trial.response, 0) + 1
+            elif trial.result is ResultEnum.CANCELLED:
+                cancelled += 1
+            if trial.animal.level == level and trial.counts_toward_rate:
                 level_valid += 1
-                level_correct += trial.result is ResultEnum.CORRECT
+                level_hits += trial.response == "hit"
 
-        level_correct_rate = level_correct / level_valid if level_valid else 0
+        def n(*names: str) -> int:
+            return sum(responses.get(name, 0) for name in names)
+
+        hit_rate = level_hits / level_valid if level_valid else 0
         return (
             f"Level {level}/{self._config.total_levels} | "
             f"Animal {self._animal.name} | Trial {self._animal.trial_id} | "
-            f"Rate {level_correct_rate:.1%} | "
-            f"Correct {counts[ResultEnum.CORRECT]} | "
-            f"Error {counts[ResultEnum.INCORRECT]} | "
-            f"Timeout {counts[ResultEnum.TIMEOUT]} | "
-            f"0% {zero_rewarded}/{zero_total} | "
-            f"No fix {no_fixation} | "
+            f"Hit rate {hit_rate:.1%} | "
+            f"Hit {n('hit')} | Wrong {n('wrong')} | Miss {n('miss')} | "
+            f"0%: CR {n('correct_rejection')} FA {n('false_alarm')} | "
+            f"Timeout {n('timeout')} | "
+            f"Aborted {n('no_fixation', 'broke_fixation')} | "
             f"Reward {reward} | "
-            f"Cancelled {counts[ResultEnum.CANCELLED]}"
+            f"Cancelled {cancelled}"
         )
 
     def _fixation_event_metadata(self) -> dict[str, object]:
@@ -800,9 +870,9 @@ class TaskMichelsonContrast(Scene):
         }
 
     def _draw_tolerance_areas(self, screen: SurfaceType) -> None:
-        """Outline all three tolerance areas (fixation, left, right) in
+        """Outline every tolerance area (fixation and each location) in
         every phase, so their sizes and any overlap are always visible."""
-        for area in ("center", "left", "right"):
+        for area in ("center", *self._config.stored.stimulus_locations):
             draw_circle(
                 screen,
                 self._tolerance_area_color,
@@ -884,8 +954,11 @@ class TaskMichelsonContrast(Scene):
         self._mxbiflow.gaze_event(kind, time_ns(), position=position, metadata=metadata)
 
     def _side_windows(self, pos: tuple[int, int]) -> set[StimulusSide]:
-        sides: tuple[StimulusSide, ...] = ("left", "right")
-        return {side for side in sides if self._is_in_area(pos, side)}
+        return {
+            side
+            for side in self._config.stored.stimulus_locations
+            if self._is_in_area(pos, side)
+        }
 
     def _log_fixation_window(self, is_inside: bool) -> None:
         if is_inside != self._inside_fixation:
@@ -921,17 +994,14 @@ class TaskMichelsonContrast(Scene):
         if not entered:
             return
 
+        # The first entry into either side window decides the trial.
         self._result.response_latency_ms = latency_ms
         if self._contrast_percent == 0:
-            self._resolve(ResultEnum.INCORRECT, "false_alarm")
-        elif self._stimulus_side not in entered:
-            self._resolve(ResultEnum.INCORRECT, "wrong_side")
-        elif latency_ms < stored.response_window_min_ms:
-            self._resolve(ResultEnum.TIMEOUT, "early")
-        elif latency_ms > stored.response_window_max_ms:
-            self._resolve(ResultEnum.TIMEOUT, "late")
+            self._finish("false_alarm")
+        elif self._stimulus_side in entered:
+            self._finish("hit")
         else:
-            self._resolve(ResultEnum.CORRECT, "in_window")
+            self._finish("wrong")
 
     def _evaluate_tracker(self, touch_id: int, pos: tuple[int, int]) -> None:
         tracker = self._trackers.get(touch_id)
@@ -1052,8 +1122,15 @@ class TaskMichelsonContrast(Scene):
     # endregion events handler
 
     # region reward
-    def _give_reward(self) -> None:
-        self._rewarder.give_reward(self._config.stored.reward_duration_ms)
+    def _give_reward(self, kind: RewardKind) -> None:
+        stored = self._config.stored
+        duration_ms = (
+            stored.reward_duration_ms if kind == "full" else stored.miss_reward_duration_ms
+        )
+        self._result.reward_kind = kind
+        if duration_ms <= 0:
+            return
+        self._rewarder.give_reward(duration_ms)
         self._result.trial_reward_count += 1
 
     def _give_manual_reward(self) -> None:
