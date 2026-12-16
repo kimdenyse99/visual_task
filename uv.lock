@@ -584,7 +584,7 @@ dependencies = [
 [[package]]
 name = "mxbiflow"
 version = "0.3.26"
-source = { git = "https://github.com/PJendritza/mxbiflow.git?rev=6671b955f90ff06d4940482c8e328e1e953a1a92#6671b955f90ff06d4940482c8e328e1e953a1a92" }
+source = { git = "https://github.com/PJendritza/mxbiflow.git?branch=main#6671b955f90ff06d4940482c8e328e1e953a1a92" }
 dependencies = [
     { name = "gpiozero" },
     { name = "inflection" },
@@ -1288,7 +1288,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "mxbiflow", extras = ["log"], git = "https://github.com/PJendritza/mxbiflow.git?rev=6671b955f90ff06d4940482c8e328e1e953a1a92" },
+    { name = "mxbiflow", extras = ["log"], git = "https://github.com/PJendritza/mxbiflow.git?branch=main" },
     { name = "numpy", specifier = ">=2.5.2" },
     { name = "pillow", specifier = ">=11.0.0" },
     { name = "pymotego", specifier = ">=0.1.6" },
